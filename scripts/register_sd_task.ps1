@@ -6,13 +6,13 @@ $ErrorActionPreference = "Stop"
 
 $taskName = "RollSync-SD-Watcher"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$checkerScript = Join-Path $scriptDir "check_and_launch.ps1"
+$checkerVbs = Join-Path $scriptDir "check_and_launch.vbs"
 
-if (-not (Test-Path $checkerScript)) {
-    throw "No se encontró el script: $checkerScript"
+if (-not (Test-Path $checkerVbs)) {
+    throw "No se encontró el script: $checkerVbs"
 }
 
-$escapedScript = [System.Security.SecurityElement]::Escape($checkerScript)
+$escapedScript = [System.Security.SecurityElement]::Escape($checkerVbs)
 $escapedUser = [System.Security.SecurityElement]::Escape("$env:USERDOMAIN\$env:USERNAME")
 
 $xml = @"
@@ -52,8 +52,8 @@ $xml = @"
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>powershell.exe</Command>
-      <Arguments>-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$escapedScript"</Arguments>
+      <Command>wscript.exe</Command>
+      <Arguments>//B //Nologo "$escapedScript"</Arguments>
     </Exec>
   </Actions>
 </Task>
