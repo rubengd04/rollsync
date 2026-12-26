@@ -59,6 +59,7 @@ def execute_transfer_plan(
     total_files = len(all_items)
     processed_sources: list[Path] = []
     created_dirs_set: set[Path] = set()
+    existing_stems_cache: dict[Path, set[str]] = {}
 
     for idx, (pf, mf) in enumerate(all_items, start=1):
         if cancel_check and cancel_check():
@@ -75,7 +76,19 @@ def execute_transfer_plan(
         out_name = get_target_filename(mf, settings)
         dest_path = pf.target_dir / out_name
 
-        if dest_path.exists():
+        if pf.target_dir not in existing_stems_cache:
+            try:
+                existing_stems_cache[pf.target_dir] = {
+                    p.stem.casefold() for p in pf.target_dir.iterdir() if p.is_file()
+                }
+            except OSError:
+                existing_stems_cache[pf.target_dir] = set()
+
+        already_in_dest = dest_path.exists() or (
+            skip_existing and mf.path.stem.casefold() in existing_stems_cache[pf.target_dir]
+        )
+
+        if already_in_dest:
             if skip_existing:
                 summary.outcomes.append(
                     FileTransferOutcome(
@@ -132,6 +145,7 @@ def execute_transfer_plan(
                 )
             )
             processed_sources.append(mf.path)
+            existing_stems_cache[pf.target_dir].add(dest_path.stem.casefold())
             if log_cb:
                 ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
                 log_cb(f"OK: {mf.name} -> {pf.folder_name}/{dest_path.name} ({ratio:+.0f}%)")
