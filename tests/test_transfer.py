@@ -85,3 +85,32 @@ def test_transfer_does_not_clean_when_cancelled(tmp_path: Path):
     assert summary.cancelled is True
     assert summary.cleaned_source_files == 0
     assert img_path.exists()
+
+
+def test_transfer_skips_duplicate_by_stem_across_extensions(tmp_path: Path):
+    sd_root = tmp_path / "SD"
+    dest_root = tmp_path / "Drive"
+    event_dir = dest_root / "2026" / "12-05 · Paellas diciembre"
+    sd_root.mkdir()
+    event_dir.mkdir(parents=True)
+
+    # En la SD está como .JPG, en Drive ya existe como .webp con el mismo stem
+    src_img = sd_root / "DSC03453.JPG"
+    Image.new("RGB", (120, 90), color=(10, 20, 30)).save(src_img)
+    (event_dir / "DSC03453.webp").write_bytes(b"already-converted")
+
+    media = MediaFile(
+        path=src_img,
+        media_type=MediaType.IMAGE,
+        size_bytes=src_img.stat().st_size,
+        captured_at=datetime(2026, 12, 5, 14, 0),
+        extension=".jpg",
+    )
+    groups = group_media_by_day([media], cutoff_hour=6)
+    groups[0].name = "Paellas diciembre"
+    plan = build_transfer_plan(groups, dest_root)
+
+    summary = execute_transfer_plan(plan, CompressionSettings(), clear_source=False, skip_existing=True)
+    assert summary.processed_count == 0
+    assert summary.skipped_count == 1
+    assert not (event_dir / "DSC03453.JPG").exists()

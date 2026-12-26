@@ -10,6 +10,8 @@ from rollsync.organizer import (
     format_event_folder_name,
     group_media_by_day,
     merge_groups,
+    parse_existing_folder_name,
+    reconcile_groups_with_existing,
     split_group,
 )
 from rollsync.utils import sanitize_folder_name
@@ -88,3 +90,106 @@ def test_build_transfer_plan(tmp_path: Path):
     assert len(plan) == 1
     assert plan[0].target_dir == existing_dir
     assert plan[0].already_exists is True
+
+
+def test_parse_existing_folder_name_variants():
+    plain = parse_existing_folder_name("11-14", 2026)
+    assert plain is not None
+    assert plain.start_date == date(2026, 11, 14)
+    assert plain.end_date == date(2026, 11, 14)
+    assert plain.event_name == ""
+
+    named_dot = parse_existing_folder_name("12-05 · Paellas diciembre", 2026)
+    assert named_dot is not None
+    assert named_dot.event_name == "Paellas diciembre"
+
+    named_bullet = parse_existing_folder_name("10-31 • Jawlin", 2026)
+    assert named_bullet is not None
+    assert named_bullet.start_date == date(2026, 10, 31)
+    assert named_bullet.event_name == "Jawlin"
+
+    multi_period = parse_existing_folder_name("08-18 a 08-24 . Viaje Italia", 2026)
+    assert multi_period is not None
+    assert multi_period.is_multi_day
+    assert multi_period.start_date == date(2026, 8, 18)
+    assert multi_period.end_date == date(2026, 8, 24)
+    assert multi_period.event_name == "Viaje Italia"
+
+    cross_year = parse_existing_folder_name("12-30 a 01-02 · Nochevieja", 2026)
+    assert cross_year is not None
+    assert cross_year.end_date == date(2027, 1, 2)
+
+
+def test_reconcile_detects_named_and_grouped_existing_folders(tmp_path: Path):
+    year_dir = tmp_path / "2026"
+    # Carpeta vacía de un día vs carpeta multi-día real con archivos
+    (year_dir / "11-20").mkdir(parents=True)
+    parma_dir = year_dir / "11-19 a 11-22 · Viajesito Parma"
+    parma_dir.mkdir(parents=True)
+    (parma_dir / "DSC03413.JPG").write_bytes(b"a")
+    (parma_dir / "DSC03439.JPG").write_bytes(b"b")
+
+    # Carpeta de un solo día con nombre
+    paellas_dir = year_dir / "12-05 · Paellas diciembre"
+    paellas_dir.mkdir(parents=True)
+    (paellas_dir / "DSC03453.JPG").write_bytes(b"c")
+
+    # Carpeta de un día con separador antiguo "•"
+    jawlin_dir = year_dir / "10-31 • Jawlin"
+    jawlin_dir.mkdir(parents=True)
+    (jawlin_dir / "DSC03340.JPG").write_bytes(b"d")
+
+    files = [
+        _make_media("DSC03340.JPG", datetime(2026, 10, 31, 23, 0)),
+        _make_media("DSC03413.JPG", datetime(2026, 11, 20, 14, 0)),
+        _make_media("DSC03439.JPG", datetime(2026, 11, 21, 11, 0)),
+        _make_media("DSC03453.JPG", datetime(2026, 12, 5, 13, 0)),
+        _make_media("DSC03499.JPG", datetime(2026, 12, 5, 18, 0)),  # nueva foto del mismo día
+    ]
+
+    groups = group_media_by_day(files, cutoff_hour=6)
+    reconciled = reconcile_groups_with_existing(groups, tmp_path)
+
+    # 11-20 y 11-21 se fusionan automáticamente bajo Viajesito Parma
+    assert len(reconciled) == 3
+
+    jawlin_g, parma_g, paellas_g = reconciled
+    assert jawlin_g.matched_folder is not None
+    assert jawlin_g.matched_folder.existing.path == jawlin_dir
+    assert jawlin_g.matched_folder.is_complete is True
+    assert jawlin_g.included is False
+
+    assert parma_g.matched_folder is not None
+    assert parma_g.matched_folder.existing.path == parma_dir
+    assert parma_g.name == "Viajesito Parma"
+    assert parma_g.matched_folder.is_complete is True
+    assert parma_g.included is False
+
+    assert paellas_g.matched_folder is not None
+    assert paellas_g.matched_folder.existing.path == paellas_dir
+    assert paellas_g.matched_folder.matched_files == 1
+    assert paellas_g.matched_folder.new_files == 1
+    assert paellas_g.matched_folder.is_complete is False
+    assert paellas_g.included is True
+
+    # El plan reutiliza la carpeta exacta "12-05 · Paellas diciembre" en vez de crear "12-05"
+    plan = build_transfer_plan(reconciled, tmp_path)
+    assert len(plan) == 1
+    assert plan[0].target_dir == paellas_dir
+    assert plan[0].folder_name == "12-05 · Paellas diciembre"
+
+
+def test_reconcile_detects_files_moved_to_adjacent_day_folder(tmp_path: Path):
+    # Caso real: foto del 15/11 guardada dentro de la carpeta 11-14
+    nov14_dir = tmp_path / "2026" / "11-14"
+    nov14_dir.mkdir(parents=True)
+    (nov14_dir / "DSC03411.JPG").write_bytes(b"x")
+
+    files = [_make_media("DSC03411.JPG", datetime(2026, 11, 15, 11, 0))]
+    groups = group_media_by_day(files, cutoff_hour=6)
+    reconciled = reconcile_groups_with_existing(groups, tmp_path)
+
+    assert len(reconciled) == 1
+    assert reconciled[0].matched_folder is not None
+    assert reconciled[0].matched_folder.existing.path == nov14_dir
+    assert reconciled[0].matched_folder.is_complete is True
