@@ -37,9 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    config = load_config()
     app = QApplication(sys.argv)
     app.setApplicationName("RollSync")
-    app.setQuitOnLastWindowClosed(False)
+    app.setQuitOnLastWindowClosed(not config.minimize_to_tray_on_close)
     app.setStyleSheet(APP_STYLESHEET)
 
     if _notify_existing_instance():
@@ -49,7 +50,6 @@ def main(argv: list[str] | None = None) -> int:
     server = QLocalServer()
     server.listen(_INSTANCE_SERVER_NAME)
 
-    config = load_config()
     window = MainWindow(config=config)
 
     def _on_new_connection() -> None:

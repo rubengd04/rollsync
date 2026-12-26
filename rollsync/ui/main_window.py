@@ -178,7 +178,8 @@ class MainWindow(QMainWindow):
 
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
-        self.tray.show()
+        if self.config.minimize_to_tray_on_close:
+            self.tray.show()
 
     def _on_tray_activated(self, reason) -> None:
         if reason in (
@@ -201,6 +202,8 @@ class MainWindow(QMainWindow):
         if not self._quitting and self.config.minimize_to_tray_on_close:
             event.ignore()
             self.hide()
+            if not self.tray.isVisible():
+                self.tray.show()
             self.tray.showMessage(
                 "RollSync sigue activo",
                 "Te avisaré automáticamente cuando conectes la tarjeta SD.",
@@ -208,12 +211,23 @@ class MainWindow(QMainWindow):
                 2500,
             )
             return
-        super().closeEvent(event)
+        self._quitting = True
+        self.import_view._stop_thumbnails()
+        self.tray.hide()
+        event.accept()
+        QApplication.quit()
 
     def _on_config_saved(self, config: AppConfig) -> None:
         self.config = config
         self.import_view.apply_config(config)
         self.converter_view.config = config
+        app = QApplication.instance()
+        if app is not None:
+            app.setQuitOnLastWindowClosed(not config.minimize_to_tray_on_close)
+        if config.minimize_to_tray_on_close:
+            self.tray.show()
+        else:
+            self.tray.hide()
 
     def _open_manual_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de fotos/vídeos", str(Path.home()))

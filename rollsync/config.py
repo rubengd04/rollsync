@@ -55,7 +55,7 @@ class AppConfig:
     clear_sd_after_transfer: bool = True
     skip_existing_files: bool = True
     auto_compress_on_import: bool = True
-    minimize_to_tray_on_close: bool = True
+    minimize_to_tray_on_close: bool = False
     auto_open_on_sd_insert: bool = True
     start_with_windows: bool = False
 
