@@ -145,6 +145,9 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.import_view = ImportView(self.config)
         self.import_view.share_folder_requested.connect(self.open_share_dialog)
+        self.import_view.open_settings_requested.connect(
+            lambda: self.tabs.setCurrentWidget(self.settings_view)
+        )
         self.converter_view = ConverterView(self.config)
         self.settings_view = SettingsView(self.config)
         self.settings_view.config_saved.connect(self._on_config_saved)
@@ -210,6 +213,7 @@ class MainWindow(QMainWindow):
     def _on_config_saved(self, config: AppConfig) -> None:
         self.config = config
         self.import_view.apply_config(config)
+        self.converter_view.config = config
 
     def _open_manual_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de fotos/vídeos", str(Path.home()))

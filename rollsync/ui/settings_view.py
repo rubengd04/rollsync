@@ -1,4 +1,4 @@
-"""Pestaña de ajustes persistentes de RollSync."""
+"""Pestaña de ajustes persistentes de RollSync organizada por apartados."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -29,7 +29,7 @@ from rollsync.utils import find_media_binary
 
 
 class SettingsView(QWidget):
-    """Panel de configuración de rutas, compresión, bandeja y compartir."""
+    """Panel de configuración dividido en apartados: General, Compresión, Sistema y Compartir."""
 
     config_saved = Signal(object)  # AppConfig
 
@@ -39,21 +39,56 @@ class SettingsView(QWidget):
         self._build_ui()
 
     def _build_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 12, 18, 16)
+        root.setSpacing(12)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(18, 14, 18, 16)
-        layout.setSpacing(14)
+        self.sub_tabs = QTabWidget()
+        self.sub_tabs.addTab(self._build_general_tab(), "General")
+        self.sub_tabs.addTab(self._build_compression_tab(), "Compresión")
+        self.sub_tabs.addTab(self._build_system_tab(), "Sistema")
+        self.sub_tabs.addTab(self._build_share_tab(), "Compartir")
+        root.addWidget(self.sub_tabs, stretch=1)
 
-        # --- General ---
-        layout.addWidget(self._section_label("General y organización"))
-        gen_panel = self._panel()
-        gen_form = QFormLayout(gen_panel)
-        gen_form.setSpacing(10)
+        footer = QHBoxLayout()
+        note = QLabel("Los cambios se guardan en %APPDATA%\\RollSync\\config.json y se aplican al instante.")
+        note.setObjectName("MutedText")
+        footer.addWidget(note, stretch=1)
+
+        btn_save = QPushButton("Guardar ajustes")
+        btn_save.setObjectName("PrimaryButton")
+        btn_save.clicked.connect(self._save)
+        footer.addWidget(btn_save)
+        root.addLayout(footer)
+
+    def _wrap_panel(self, panel: QFrame, title: str, subtitle: str) -> QWidget:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(4, 14, 4, 8)
+        page_layout.setSpacing(10)
+
+        lbl_title = QLabel(title)
+        lbl_title.setObjectName("SectionTitle")
+        lbl_sub = QLabel(subtitle)
+        lbl_sub.setObjectName("MutedText")
+        lbl_sub.setWordWrap(True)
+
+        page_layout.addWidget(lbl_title)
+        page_layout.addWidget(lbl_sub)
+        page_layout.addWidget(panel)
+        page_layout.addStretch()
+        return page
+
+    def _panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName("SubPanel")
+        return panel
+
+    def _build_general_tab(self) -> QWidget:
+        panel = self._panel()
+        form = QFormLayout(panel)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setSpacing(12)
 
         dest_row = QHBoxLayout()
         self.edit_dest = QLineEdit(self.config.destination_root)
@@ -61,28 +96,46 @@ class SettingsView(QWidget):
         btn_dest.clicked.connect(self._browse_dest)
         dest_row.addWidget(self.edit_dest, stretch=1)
         dest_row.addWidget(btn_dest)
-        gen_form.addRow("Carpeta destino por defecto:", dest_row)
+        form.addRow("Carpeta destino por defecto:", dest_row)
 
         self.edit_sd_label = QLineEdit(self.config.sd_volume_label)
-        gen_form.addRow("Etiqueta de la SD de cámara:", self.edit_sd_label)
+        form.addRow("Etiqueta de la SD de cámara:", self.edit_sd_label)
 
         self.spin_cutoff = QSpinBox()
         self.spin_cutoff.setRange(0, 12)
         self.spin_cutoff.setSuffix(" h")
         self.spin_cutoff.setValue(self.config.cutoff_hour)
-        gen_form.addRow("Corte de madrugada:", self.spin_cutoff)
+        self.spin_cutoff.setToolTip(
+            "Las fotos tomadas antes de esta hora se agrupan con la noche/día anterior (0 h desactiva el corte)."
+        )
+        form.addRow("Corte de madrugada:", self.spin_cutoff)
 
-        self.chk_clear_sd = QCheckBox("Vaciar la SD tras verificar la copia por defecto")
+        self.chk_clear_sd = QCheckBox("Vaciar la SD automáticamente tras verificar la copia")
         self.chk_clear_sd.setChecked(self.config.clear_sd_after_transfer)
-        gen_form.addRow("", self.chk_clear_sd)
+        form.addRow("", self.chk_clear_sd)
 
-        layout.addWidget(gen_panel)
+        self.chk_skip_existing = QCheckBox("Omitir archivos ya existentes en la carpeta de destino")
+        self.chk_skip_existing.setChecked(self.config.skip_existing_files)
+        form.addRow("", self.chk_skip_existing)
 
-        # --- Compresión y formatos ---
-        layout.addWidget(self._section_label("Compresión y conversión (resolución original)"))
-        media_panel = self._panel()
-        media_form = QFormLayout(media_panel)
-        media_form.setSpacing(10)
+        return self._wrap_panel(
+            panel,
+            "Organización y transferencia",
+            "Controla la carpeta destino, el corte horario de fiestas y la limpieza automática de la tarjeta SD.",
+        )
+
+    def _build_compression_tab(self) -> QWidget:
+        panel = self._panel()
+        form = QFormLayout(panel)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setSpacing(12)
+
+        self.chk_auto_compress = QCheckBox(
+            "Comprimir y convertir automáticamente al mover fotos y vídeos desde la SD"
+        )
+        self.chk_auto_compress.setChecked(self.config.auto_compress_on_import)
+        self.chk_auto_compress.toggled.connect(self._update_compression_enabled)
+        form.addRow("", self.chk_auto_compress)
 
         self.cmb_img_fmt = QComboBox()
         for fmt, label in (
@@ -93,17 +146,17 @@ class SettingsView(QWidget):
         ):
             self.cmb_img_fmt.addItem(label, fmt.value)
         self._select_combo_data(self.cmb_img_fmt, self.config.image_format)
-        media_form.addRow("Formato de salida fotos:", self.cmb_img_fmt)
+        form.addRow("Formato de salida fotos:", self.cmb_img_fmt)
 
         self.spin_jpg_q = QSpinBox()
         self.spin_jpg_q.setRange(30, 100)
         self.spin_jpg_q.setValue(self.config.jpeg_quality)
-        media_form.addRow("Calidad JPEG:", self.spin_jpg_q)
+        form.addRow("Calidad JPEG:", self.spin_jpg_q)
 
         self.spin_webp_q = QSpinBox()
         self.spin_webp_q.setRange(30, 100)
         self.spin_webp_q.setValue(self.config.webp_quality)
-        media_form.addRow("Calidad WebP:", self.spin_webp_q)
+        form.addRow("Calidad WebP:", self.spin_webp_q)
 
         self.cmb_vid_fmt = QComboBox()
         for fmt, label in (
@@ -115,26 +168,32 @@ class SettingsView(QWidget):
         ):
             self.cmb_vid_fmt.addItem(label, fmt.value)
         self._select_combo_data(self.cmb_vid_fmt, self.config.video_format)
-        media_form.addRow("Formato de salida vídeos:", self.cmb_vid_fmt)
+        form.addRow("Formato de salida vídeos:", self.cmb_vid_fmt)
 
         self.cmb_vid_preset = QComboBox()
         for preset in VideoQualityPreset:
             self.cmb_vid_preset.addItem(preset.label, preset.value)
         self._select_combo_data(self.cmb_vid_preset, self.config.video_preset)
-        media_form.addRow("Calidad / compresión vídeo:", self.cmb_vid_preset)
+        form.addRow("Calidad / compresión vídeo:", self.cmb_vid_preset)
 
         ffmpeg_found = find_media_binary("ffmpeg", self.config.ffmpeg_path)
         self.edit_ffmpeg = QLineEdit(self.config.ffmpeg_path)
         self.edit_ffmpeg.setPlaceholderText(ffmpeg_found or "No detectado — indica la ruta a ffmpeg.exe")
-        media_form.addRow("Ruta FFmpeg (opcional):", self.edit_ffmpeg)
+        form.addRow("Ruta FFmpeg (opcional):", self.edit_ffmpeg)
 
-        layout.addWidget(media_panel)
+        self._update_compression_enabled(self.config.auto_compress_on_import)
 
-        # --- Detección automática y sistema ---
-        layout.addWidget(self._section_label("Sistema y bandeja"))
-        sys_panel = self._panel()
-        sys_layout = QVBoxLayout(sys_panel)
-        sys_layout.setSpacing(8)
+        return self._wrap_panel(
+            panel,
+            "Compresión y conversión automática",
+            "Se aplica directamente al importar desde la SD manteniendo siempre la resolución original y los metadatos EXIF.",
+        )
+
+    def _build_system_tab(self) -> QWidget:
+        panel = self._panel()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
 
         self.chk_auto_open = QCheckBox("Abrir ventana automáticamente al insertar la SD")
         self.chk_auto_open.setChecked(self.config.auto_open_on_sd_insert)
@@ -143,19 +202,24 @@ class SettingsView(QWidget):
         self.chk_autostart = QCheckBox("Iniciar RollSync minimizado al arrancar Windows")
         self.chk_autostart.setChecked(self.config.start_with_windows)
 
-        sys_layout.addWidget(self.chk_auto_open)
-        sys_layout.addWidget(self.chk_tray)
-        sys_layout.addWidget(self.chk_autostart)
-        layout.addWidget(sys_panel)
+        layout.addWidget(self.chk_auto_open)
+        layout.addWidget(self.chk_tray)
+        layout.addWidget(self.chk_autostart)
 
-        # --- Compartir (Fase 2) ---
-        layout.addWidget(self._section_label("Compartir carpeta (Google Drive API y correo)"))
-        share_panel = self._panel()
-        share_form = QFormLayout(share_panel)
-        share_form.setSpacing(10)
+        return self._wrap_panel(
+            panel,
+            "Sistema y detección automática",
+            "Configura cómo se comporta RollSync en segundo plano con Windows y al conectar la tarjeta SD.",
+        )
+
+    def _build_share_tab(self) -> QWidget:
+        panel = self._panel()
+        form = QFormLayout(panel)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setSpacing(12)
 
         self.edit_drive_root = QLineEdit(self.config.share.drive_root_marker)
-        share_form.addRow("Raíz de Google Drive local:", self.edit_drive_root)
+        form.addRow("Raíz de Google Drive local:", self.edit_drive_root)
 
         cred_row = QHBoxLayout()
         self.edit_creds = QLineEdit(self.config.share.credentials_file)
@@ -164,52 +228,44 @@ class SettingsView(QWidget):
         btn_creds.clicked.connect(self._browse_credentials)
         cred_row.addWidget(self.edit_creds, stretch=1)
         cred_row.addWidget(btn_creds)
-        share_form.addRow("Credenciales Drive API:", cred_row)
+        form.addRow("Credenciales Drive API:", cred_row)
 
         self.edit_smtp_host = QLineEdit(self.config.share.smtp_host)
-        share_form.addRow("Servidor SMTP:", self.edit_smtp_host)
+        form.addRow("Servidor SMTP:", self.edit_smtp_host)
 
         self.spin_smtp_port = QSpinBox()
         self.spin_smtp_port.setRange(1, 65535)
         self.spin_smtp_port.setValue(self.config.share.smtp_port)
-        share_form.addRow("Puerto SMTP:", self.spin_smtp_port)
+        form.addRow("Puerto SMTP:", self.spin_smtp_port)
 
         self.edit_smtp_user = QLineEdit(self.config.share.smtp_user)
         self.edit_smtp_user.setPlaceholderText("tu.correo@gmail.com")
-        share_form.addRow("Correo remitente:", self.edit_smtp_user)
+        form.addRow("Correo remitente:", self.edit_smtp_user)
 
         self.edit_smtp_pass = QLineEdit(self.config.share.smtp_password)
         self.edit_smtp_pass.setEchoMode(QLineEdit.EchoMode.Password)
         self.edit_smtp_pass.setPlaceholderText("Contraseña de aplicación (16 caracteres)")
-        share_form.addRow("Contraseña de aplicación:", self.edit_smtp_pass)
+        form.addRow("Contraseña de aplicación:", self.edit_smtp_pass)
 
         self.edit_recipient = QLineEdit(self.config.share.recipient_email)
         self.edit_recipient.setPlaceholderText("Opcional (por defecto, el mismo correo remitente)")
-        share_form.addRow("Correo destinatario:", self.edit_recipient)
+        form.addRow("Correo destinatario:", self.edit_recipient)
 
-        layout.addWidget(share_panel)
+        return self._wrap_panel(
+            panel,
+            "Compartir carpeta (Google Drive y correo)",
+            "Configura las credenciales OAuth2 de Google Drive API y el envío de enlaces por correo SMTP.",
+        )
 
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        btn_save = QPushButton("Guardar ajustes")
-        btn_save.setObjectName("PrimaryButton")
-        btn_save.clicked.connect(self._save)
-        btn_row.addWidget(btn_save)
-        layout.addLayout(btn_row)
-        layout.addStretch()
-
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
-
-    def _section_label(self, text: str) -> QLabel:
-        lbl = QLabel(text)
-        lbl.setObjectName("SectionTitle")
-        return lbl
-
-    def _panel(self) -> QFrame:
-        panel = QFrame()
-        panel.setObjectName("SubPanel")
-        return panel
+    def _update_compression_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.cmb_img_fmt,
+            self.spin_jpg_q,
+            self.spin_webp_q,
+            self.cmb_vid_fmt,
+            self.cmb_vid_preset,
+        ):
+            widget.setEnabled(enabled)
 
     def _select_combo_data(self, combo: QComboBox, value: str) -> None:
         idx = combo.findData(value)
@@ -235,7 +291,9 @@ class SettingsView(QWidget):
         self.config.sd_volume_label = self.edit_sd_label.text().strip()
         self.config.cutoff_hour = self.spin_cutoff.value()
         self.config.clear_sd_after_transfer = self.chk_clear_sd.isChecked()
+        self.config.skip_existing_files = self.chk_skip_existing.isChecked()
 
+        self.config.auto_compress_on_import = self.chk_auto_compress.isChecked()
         self.config.image_format = self.cmb_img_fmt.currentData()
         self.config.jpeg_quality = self.spin_jpg_q.value()
         self.config.webp_quality = self.spin_webp_q.value()

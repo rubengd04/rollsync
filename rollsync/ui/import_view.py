@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -31,6 +30,7 @@ from rollsync.organizer import (
     format_event_folder_name,
     group_media_by_day,
     merge_groups,
+    reconcile_groups_with_existing,
     split_group,
 )
 from rollsync.ui.workers import ScanWorker, ThumbnailWorker, TransferWorker, qimage_to_pixmap
@@ -95,6 +95,7 @@ class DayGroupCard(QFrame):
         info_col.setSpacing(6)
 
         top_line = QHBoxLayout()
+        top_line.setSpacing(8)
         date_title = format_event_folder_name(self.group.dates, "", separator=FOLDER_SEPARATOR)
         lbl_date = QLabel(f"{self.group.year} · {date_title}")
         lbl_date.setObjectName("SectionTitle")
@@ -109,6 +110,12 @@ class DayGroupCard(QFrame):
         lbl_stats = QLabel(f"{counts_text} · {format_bytes(self.group.total_size_bytes)}")
         lbl_stats.setObjectName("MutedText")
         top_line.addWidget(lbl_stats)
+
+        self.lbl_match_badge = QLabel()
+        self.lbl_match_badge.setVisible(False)
+        top_line.addWidget(self.lbl_match_badge)
+        self._update_match_badge()
+
         top_line.addStretch()
 
         if self.group.is_multi_day:
@@ -132,6 +139,28 @@ class DayGroupCard(QFrame):
 
         root.addLayout(info_col, stretch=1)
 
+    def _update_match_badge(self) -> None:
+        match = self.group.matched_folder
+        if match is None:
+            self.lbl_match_badge.setVisible(False)
+            return
+
+        if match.is_complete:
+            text = f"✓ Ya en Drive ({match.matched_files}/{match.total_files})"
+            obj_name = "BadgeOk"
+        elif match.matched_files > 0:
+            text = f"Ya existe · {match.new_files} nuevos ({match.matched_files} ya copiados)"
+            obj_name = "BadgeWarn"
+        else:
+            text = "Carpeta existente en Drive"
+            obj_name = "BadgeWarn"
+
+        self.lbl_match_badge.setText(text)
+        self.lbl_match_badge.setObjectName(obj_name)
+        self.lbl_match_badge.style().unpolish(self.lbl_match_badge)
+        self.lbl_match_badge.style().polish(self.lbl_match_badge)
+        self.lbl_match_badge.setVisible(True)
+
     def _on_select_toggled(self, checked: bool) -> None:
         self._is_selected = checked
         self.setObjectName("CardSelected" if checked else "Card")
@@ -145,13 +174,24 @@ class DayGroupCard(QFrame):
         self.name_changed.emit(self.group.group_id, text)
 
     def _update_preview(self) -> None:
+        match = self.group.matched_folder
+        if match is not None and self.group.name.strip() == match.existing.event_name:
+            folder_name = match.existing.folder_name
+            if match.is_complete:
+                note = "  [completa — omitida por defecto]"
+            else:
+                note = "  [se combinará con la carpeta existente]"
+            self.lbl_preview.setText(f"→ {match.existing.year}\\{folder_name}{note}")
+            return
+
         folder_name = format_event_folder_name(self.group.dates, self.group.name)
         target = self.dest_root / str(self.group.year) / folder_name
-        exists_note = "  [ya existe — se combinará]" if target.exists() else ""
+        exists_note = "  [ya existe — se combinará]" if target.exists() else "  [carpeta nueva]"
         self.lbl_preview.setText(f"→ {self.group.year}\\{folder_name}{exists_note}")
 
     def set_dest_root(self, dest_root: Path) -> None:
         self.dest_root = dest_root
+        self._update_match_badge()
         self._update_preview()
 
     def add_thumbnail(self, qimg: QImage) -> None:
@@ -166,6 +206,7 @@ class ImportView(QWidget):
     """Pestaña principal de importación desde SD o carpeta."""
 
     share_folder_requested = Signal(str)
+    open_settings_requested = Signal()
 
     def __init__(self, config: AppConfig, parent=None) -> None:
         super().__init__(parent)
@@ -186,7 +227,7 @@ class ImportView(QWidget):
         layout.setContentsMargins(18, 14, 18, 16)
         layout.setSpacing(12)
 
-        # Barra de origen / destino
+        # Barra de destino y resumen de configuración activa
         io_panel = QFrame()
         io_panel.setObjectName("SubPanel")
         io_layout = QVBoxLayout(io_panel)
@@ -195,7 +236,7 @@ class ImportView(QWidget):
 
         dest_row = QHBoxLayout()
         lbl_dest = QLabel("Destino:")
-        lbl_dest.setFixedWidth(72)
+        lbl_dest.setFixedWidth(68)
         self.edit_dest = QLineEdit(self.config.destination_root)
         self.edit_dest.textChanged.connect(self._on_dest_changed)
         btn_browse_dest = QPushButton("Cambiar…")
@@ -205,36 +246,39 @@ class ImportView(QWidget):
         dest_row.addWidget(btn_browse_dest)
         io_layout.addLayout(dest_row)
 
-        opts_row = QHBoxLayout()
-        opts_row.addWidget(QLabel("Corte madrugada:"))
-        self.spin_cutoff = QSpinBox()
-        self.spin_cutoff.setRange(0, 12)
-        self.spin_cutoff.setSuffix(" h")
-        self.spin_cutoff.setValue(self.config.cutoff_hour)
-        self.spin_cutoff.setToolTip(
-            "Las fotos tomadas antes de esta hora se agrupan con la noche/día anterior (0 h desactiva el corte)."
-        )
-        self.spin_cutoff.valueChanged.connect(self._on_cutoff_changed)
-        opts_row.addWidget(self.spin_cutoff)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
 
-        opts_row.addSpacing(18)
-        self.chk_clear_sd = QCheckBox("Vaciar SD tras verificar la copia")
-        self.chk_clear_sd.setChecked(self.config.clear_sd_after_transfer)
-        self.chk_clear_sd.toggled.connect(self._on_clear_sd_toggled)
-        opts_row.addWidget(self.chk_clear_sd)
+        self.lbl_compress_pill = QLabel()
+        self.lbl_compress_pill.setObjectName("BadgeOk")
+        status_row.addWidget(self.lbl_compress_pill)
 
-        opts_row.addStretch()
+        self.lbl_cutoff_pill = QLabel()
+        self.lbl_cutoff_pill.setObjectName("BadgeNeutral")
+        status_row.addWidget(self.lbl_cutoff_pill)
+
+        self.lbl_clear_pill = QLabel()
+        self.lbl_clear_pill.setObjectName("BadgeNeutral")
+        status_row.addWidget(self.lbl_clear_pill)
+
+        self._update_active_settings_pills()
+
+        btn_open_settings = QPushButton("Ajustes…")
+        btn_open_settings.clicked.connect(self.open_settings_requested.emit)
+        status_row.addWidget(btn_open_settings)
+
+        status_row.addStretch()
 
         self.btn_merge = QPushButton("Agrupar seleccionados (0)")
         self.btn_merge.setEnabled(False)
         self.btn_merge.clicked.connect(self._merge_selected)
-        opts_row.addWidget(self.btn_merge)
+        status_row.addWidget(self.btn_merge)
 
         self.btn_rescan = QPushButton("Volver a escanear")
         self.btn_rescan.clicked.connect(self.rescan_current_source)
-        opts_row.addWidget(self.btn_rescan)
+        status_row.addWidget(self.btn_rescan)
 
-        io_layout.addLayout(opts_row)
+        io_layout.addLayout(status_row)
         layout.addWidget(io_panel)
 
         # Estado / resumen rápido del escaneo
@@ -309,17 +353,37 @@ class ImportView(QWidget):
 
         layout.addLayout(bottom_row)
 
+    def _update_active_settings_pills(self) -> None:
+        if self.config.auto_compress_on_import:
+            self.lbl_compress_pill.setText(
+                f"Compresión auto: {self.config.compression_summary_label()}"
+            )
+            self.lbl_compress_pill.setObjectName("BadgeOk")
+        else:
+            self.lbl_compress_pill.setText("Compresión auto: Desactivada")
+            self.lbl_compress_pill.setObjectName("BadgeNeutral")
+        self.lbl_compress_pill.style().unpolish(self.lbl_compress_pill)
+        self.lbl_compress_pill.style().polish(self.lbl_compress_pill)
+
+        cutoff_txt = f"{self.config.cutoff_hour} h" if self.config.cutoff_hour > 0 else "No"
+        self.lbl_cutoff_pill.setText(f"Corte: {cutoff_txt}")
+
+        clear_txt = "Sí" if self.config.clear_sd_after_transfer else "No"
+        self.lbl_clear_pill.setText(f"Vaciar SD: {clear_txt}")
+
     def apply_config(self, config: AppConfig) -> None:
+        prev_cutoff = self.config.cutoff_hour
+        prev_dest = self.config.destination_root
         self.config = config
         self.edit_dest.blockSignals(True)
         self.edit_dest.setText(config.destination_root)
         self.edit_dest.blockSignals(False)
-        self.spin_cutoff.blockSignals(True)
-        self.spin_cutoff.setValue(config.cutoff_hour)
-        self.spin_cutoff.blockSignals(False)
-        self.chk_clear_sd.blockSignals(True)
-        self.chk_clear_sd.setChecked(config.clear_sd_after_transfer)
-        self.chk_clear_sd.blockSignals(False)
+        self._update_active_settings_pills()
+
+        if self._scan_result and self._scan_result.media_files:
+            if config.cutoff_hour != prev_cutoff or config.destination_root != prev_dest:
+                self._rebuild_groups_from_scan()
+                return
         self._update_dest_previews()
 
     def load_source(self, source_root: Path) -> None:
@@ -339,6 +403,28 @@ class ImportView(QWidget):
         if self._source_root and self._source_root.exists():
             self.load_source(self._source_root)
 
+    def _rebuild_groups_from_scan(self) -> None:
+        if not self._scan_result or not self._scan_result.media_files:
+            return
+        dest_root = self.edit_dest.text().strip() or self.config.destination_root
+        raw_groups = group_media_by_day(
+            self._scan_result.media_files, cutoff_hour=self.config.cutoff_hour
+        )
+        self._groups = reconcile_groups_with_existing(raw_groups, dest_root)
+        self._selected_ids.clear()
+
+        complete_count = sum(
+            1 for g in self._groups if g.matched_folder and g.matched_folder.is_complete
+        )
+        thm_note = f" · {len(self._scan_result.thm_files)} .THM para limpiar" if self._scan_result.thm_files else ""
+        dup_note = f" · {complete_count} ya en Drive" if complete_count else ""
+        self.lbl_scan_status.setText(
+            f"Encontrados {self._scan_result.image_count} fotos y {self._scan_result.video_count} vídeos "
+            f"({format_bytes(self._scan_result.total_size_bytes)}) en {len(self._groups)} evento(s){dup_note}{thm_note}."
+        )
+        self._render_cards()
+        self._start_thumbnails()
+
     def _on_scan_finished(self, result: ScanResult) -> None:
         self._scan_result = result
         self.btn_rescan.setEnabled(True)
@@ -357,14 +443,7 @@ class ImportView(QWidget):
             self._render_cards()
             return
 
-        self._groups = group_media_by_day(result.media_files, cutoff_hour=self.config.cutoff_hour)
-        thm_note = f" · {len(result.thm_files)} .THM para limpiar" if result.thm_files else ""
-        self.lbl_scan_status.setText(
-            f"Encontrados {result.image_count} fotos y {result.video_count} vídeos "
-            f"({format_bytes(result.total_size_bytes)}) en {len(self._groups)} día(s){thm_note}."
-        )
-        self._render_cards()
-        self._start_thumbnails()
+        self._rebuild_groups_from_scan()
 
     def _stop_thumbnails(self) -> None:
         if self._thumb_worker and self._thumb_worker.isRunning():
@@ -422,7 +501,11 @@ class ImportView(QWidget):
         self._update_selection_summary()
 
     def _on_split_requested(self, group_id: str) -> None:
+        dest_root = self.edit_dest.text().strip() or self.config.destination_root
         self._groups = split_group(self._groups, group_id, cutoff_hour=self.config.cutoff_hour)
+        self._groups = reconcile_groups_with_existing(
+            self._groups, dest_root, auto_merge_same_folder=False, auto_uncheck_complete=False
+        )
         self._selected_ids.clear()
         self._render_cards()
         self._start_thumbnails()
@@ -430,7 +513,11 @@ class ImportView(QWidget):
     def _merge_selected(self) -> None:
         if len(self._selected_ids) < 2:
             return
+        dest_root = self.edit_dest.text().strip() or self.config.destination_root
         self._groups = merge_groups(self._groups, list(self._selected_ids))
+        self._groups = reconcile_groups_with_existing(
+            self._groups, dest_root, auto_merge_same_folder=False, auto_uncheck_complete=False
+        )
         self._selected_ids.clear()
         self._render_cards()
         self._start_thumbnails()
@@ -450,12 +537,21 @@ class ImportView(QWidget):
             )
             self.btn_transfer.setEnabled(self._transfer_worker is None or not self._transfer_worker.isRunning())
         else:
-            self.lbl_selection_summary.setText("No hay archivos seleccionados.")
+            if self._groups:
+                self.lbl_selection_summary.setText(
+                    "Todos los eventos ya están en Drive o están desmarcados."
+                )
+            else:
+                self.lbl_selection_summary.setText("No hay archivos seleccionados.")
             self.btn_transfer.setEnabled(False)
 
     def _on_dest_changed(self, text: str) -> None:
-        self.config.destination_root = text.strip()
-        self._update_dest_previews()
+        cleaned = text.strip()
+        self.config.destination_root = cleaned
+        if self._scan_result and self._scan_result.media_files and Path(cleaned).exists():
+            self._rebuild_groups_from_scan()
+        else:
+            self._update_dest_previews()
 
     def _update_dest_previews(self) -> None:
         dest_root = Path(self.edit_dest.text().strip() or self.config.destination_root)
@@ -471,19 +567,6 @@ class ImportView(QWidget):
             self.config.destination_root = folder
             save_config(self.config)
 
-    def _on_cutoff_changed(self, value: int) -> None:
-        self.config.cutoff_hour = value
-        save_config(self.config)
-        if self._scan_result and self._scan_result.media_files:
-            self._groups = group_media_by_day(self._scan_result.media_files, cutoff_hour=value)
-            self._selected_ids.clear()
-            self._render_cards()
-            self._start_thumbnails()
-
-    def _on_clear_sd_toggled(self, checked: bool) -> None:
-        self.config.clear_sd_after_transfer = checked
-        save_config(self.config)
-
     def _start_transfer(self) -> None:
         dest_text = self.edit_dest.text().strip()
         if not dest_text:
@@ -494,7 +577,7 @@ class ImportView(QWidget):
         if not plan:
             return
 
-        clear_sd = self.chk_clear_sd.isChecked()
+        clear_sd = self.config.clear_sd_after_transfer
         thm_files = self._scan_result.thm_files if (self._scan_result and clear_sd) else []
 
         self.progress_panel.setVisible(True)
@@ -511,7 +594,7 @@ class ImportView(QWidget):
             self.config.to_compression_settings(),
             clear_source=clear_sd,
             thm_files_to_clean=thm_files,
-            skip_existing=True,
+            skip_existing=self.config.skip_existing_files,
             parent=self,
         )
         self._transfer_worker.progress_changed.connect(self._on_progress_changed)
