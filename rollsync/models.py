@@ -271,3 +271,14 @@ class TransferSummary:
         if self.total_original_bytes <= 0:
             return 0.0
         return (self.saved_bytes / self.total_original_bytes) * 100.0
+
+
+@dataclass(slots=True)
+class CleanupResult:
+    """Resultado de borrar de la SD archivos ya verificados en Google Drive."""
+
+    deleted_files: int = 0
+    deleted_thm_files: int = 0
+    freed_bytes: int = 0
+    skipped_files: int = 0
+    errors: list[str] = field(default_factory=list)

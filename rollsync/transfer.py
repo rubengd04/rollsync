@@ -7,7 +7,9 @@ from pathlib import Path
 
 from rollsync.media_processor import get_target_filename, process_image, process_video
 from rollsync.models import (
+    CleanupResult,
     CompressionSettings,
+    EventGroup,
     FileTransferOutcome,
     MediaType,
     PlannedFolder,
@@ -198,3 +200,69 @@ def execute_transfer_plan(
             )
 
     return summary
+
+
+def delete_backed_up_from_source(
+    groups: list[EventGroup],
+    *,
+    thm_files: list[Path] | None = None,
+    clean_all_thm: bool = False,
+) -> CleanupResult:
+    """Elimina de la SD únicamente los archivos ya verificados en su carpeta de Drive.
+
+    Antes de borrar cada archivo origen, vuelve a comprobar en disco que existe
+    un archivo con el mismo nombre base (`stem`) y tamaño > 0 en la carpeta de
+    destino asociada (`group.matched_folder.existing.path`). Nunca borra archivos
+    sin copia verificada ni carpetas de sistema como `AVF_INFO`.
+    """
+    result = CleanupResult()
+    deleted_stems: set[str] = set()
+
+    for group in groups:
+        match = group.matched_folder
+        if match is None:
+            continue
+
+        dest_dir = match.existing.path
+        if not dest_dir.is_dir():
+            result.errors.append(f"La carpeta de Drive no existe o no es accesible: {dest_dir}")
+            continue
+
+        verified_stems: set[str] = set()
+        try:
+            for item in dest_dir.iterdir():
+                if item.is_file() and item.stat().st_size > 0:
+                    verified_stems.add(item.stem.casefold())
+        except OSError as exc:
+            result.errors.append(f"No se pudo leer {dest_dir}: {exc}")
+            continue
+
+        for mf in group.files:
+            stem_key = mf.path.stem.casefold()
+            if stem_key not in verified_stems:
+                result.skipped_files += 1
+                continue
+
+            try:
+                if mf.path.is_file():
+                    file_size = mf.path.stat().st_size
+                    mf.path.unlink()
+                    result.deleted_files += 1
+                    result.freed_bytes += file_size
+                    deleted_stems.add(stem_key)
+            except OSError as exc:
+                result.errors.append(f"No se pudo borrar {mf.path.name}: {exc}")
+
+    for thm in (thm_files or []):
+        if thm.suffix.lower() != ".thm" or not thm.is_file():
+            continue
+        if clean_all_thm or thm.stem.casefold() in deleted_stems:
+            try:
+                thm_size = thm.stat().st_size
+                thm.unlink()
+                result.deleted_thm_files += 1
+                result.freed_bytes += thm_size
+            except OSError as exc:
+                result.errors.append(f"No se pudo borrar {thm.name}: {exc}")
+
+    return result
