@@ -6,8 +6,12 @@ from pathlib import Path
 from PIL import Image
 
 from rollsync.models import CompressionSettings, ImageOutputFormat, MediaFile, MediaType
-from rollsync.organizer import build_transfer_plan, group_media_by_day
-from rollsync.transfer import execute_transfer_plan
+from rollsync.organizer import (
+    build_transfer_plan,
+    group_media_by_day,
+    reconcile_groups_with_existing,
+)
+from rollsync.transfer import delete_backed_up_from_source, execute_transfer_plan
 
 
 def test_transfer_verifies_and_cleans_sd_preserving_avf_info(tmp_path: Path):
@@ -114,3 +118,56 @@ def test_transfer_skips_duplicate_by_stem_across_extensions(tmp_path: Path):
     assert summary.processed_count == 0
     assert summary.skipped_count == 1
     assert not (event_dir / "DSC03453.JPG").exists()
+
+
+def test_delete_backed_up_from_source_only_removes_verified_files(tmp_path: Path):
+    sd_root = tmp_path / "SD"
+    dcim = sd_root / "DCIM" / "101MSDCF"
+    mp_root = sd_root / "MP_ROOT" / "101MNV01"
+    avf = sd_root / "AVF_INFO"
+    drive_event = tmp_path / "Drive" / "2026" / "12-05 · Paellas diciembre"
+    for d in (dcim, mp_root, avf, drive_event):
+        d.mkdir(parents=True)
+
+    # Foto ya copiada (existe con tamaño > 0 en Drive)
+    backed_img = dcim / "DSC03453.JPG"
+    backed_img.write_bytes(b"source-backed-up")
+    (drive_event / "DSC03453.JPG").write_bytes(b"drive-copy-ok")
+
+    # Foto nueva (NO está en Drive)
+    new_img = dcim / "DSC03499.JPG"
+    new_img.write_bytes(b"source-new")
+
+    # Miniatura .THM y archivo interno AVF_INFO
+    thm = mp_root / "M4H03453.THM"
+    thm.write_bytes(b"thm")
+    avf_file = avf / "AVIN0001.BNP"
+    avf_file.write_bytes(b"keep")
+
+    media_files = [
+        MediaFile(
+            path=backed_img,
+            media_type=MediaType.IMAGE,
+            size_bytes=backed_img.stat().st_size,
+            captured_at=datetime(2026, 12, 5, 13, 0),
+            extension=".jpg",
+        ),
+        MediaFile(
+            path=new_img,
+            media_type=MediaType.IMAGE,
+            size_bytes=new_img.stat().st_size,
+            captured_at=datetime(2026, 12, 5, 18, 0),
+            extension=".jpg",
+        ),
+    ]
+    groups = reconcile_groups_with_existing(group_media_by_day(media_files), tmp_path / "Drive")
+    res = delete_backed_up_from_source(groups, thm_files=[thm], clean_all_thm=True)
+
+    assert res.deleted_files == 1
+    assert res.skipped_files == 1
+    assert res.deleted_thm_files == 1
+    assert not backed_img.exists()
+    assert new_img.exists(), "Nunca debe borrar un archivo que no esté en Drive"
+    assert not thm.exists()
+    assert avf_file.exists(), "AVF_INFO nunca debe borrarse"
+    assert (drive_event / "DSC03453.JPG").exists(), "La copia en Drive nunca debe borrarse"
