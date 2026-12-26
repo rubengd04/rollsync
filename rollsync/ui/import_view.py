@@ -33,6 +33,7 @@ from rollsync.organizer import (
     reconcile_groups_with_existing,
     split_group,
 )
+from rollsync.transfer import delete_backed_up_from_source
 from rollsync.ui.workers import ScanWorker, ThumbnailWorker, TransferWorker, qimage_to_pixmap
 from rollsync.utils import format_bytes
 
@@ -44,6 +45,7 @@ class DayGroupCard(QFrame):
     name_changed = Signal(str, str)
     included_changed = Signal(str, bool)
     split_requested = Signal(str)
+    delete_backed_up_requested = Signal(str)
 
     def __init__(self, group: EventGroup, dest_root: Path, parent=None) -> None:
         super().__init__(parent)
@@ -117,6 +119,19 @@ class DayGroupCard(QFrame):
         self._update_match_badge()
 
         top_line.addStretch()
+
+        if self.group.matched_folder is not None and self.group.matched_folder.matched_files > 0:
+            mf = self.group.matched_folder.matched_files
+            label = f"Borrar de la SD ({mf})" if self.group.matched_folder.is_complete else f"Borrar ya copiadas ({mf})"
+            self.btn_delete_backed_up = QPushButton(label)
+            self.btn_delete_backed_up.setObjectName("DangerButton")
+            self.btn_delete_backed_up.setToolTip(
+                "Elimina de la SD únicamente las fotos/vídeos ya verificados en Google Drive."
+            )
+            self.btn_delete_backed_up.clicked.connect(
+                lambda: self.delete_backed_up_requested.emit(self.group.group_id)
+            )
+            top_line.addWidget(self.btn_delete_backed_up)
 
         if self.group.is_multi_day:
             btn_split = QPushButton("Desagrupar")
@@ -334,6 +349,15 @@ class ImportView(QWidget):
         self.btn_open_dest.clicked.connect(self._open_destination)
         bottom_row.addWidget(self.btn_open_dest)
 
+        self.btn_clean_duplicates = QPushButton("Limpiar SD (0 ya en Drive)")
+        self.btn_clean_duplicates.setObjectName("DangerButton")
+        self.btn_clean_duplicates.setVisible(False)
+        self.btn_clean_duplicates.setToolTip(
+            "Borra de la SD todas las fotos y vídeos que ya están verificados dentro de Google Drive."
+        )
+        self.btn_clean_duplicates.clicked.connect(self._delete_all_backed_up)
+        bottom_row.addWidget(self.btn_clean_duplicates)
+
         self.btn_share_last = QPushButton("Compartir última carpeta…")
         self.btn_share_last.setVisible(False)
         self.btn_share_last.clicked.connect(self._emit_share_last)
@@ -480,11 +504,104 @@ class ImportView(QWidget):
             card.selection_changed.connect(self._on_card_selection_changed)
             card.included_changed.connect(self._on_card_included_changed)
             card.split_requested.connect(self._on_split_requested)
+            card.delete_backed_up_requested.connect(self._delete_group_backed_up)
             self._cards[group.group_id] = card
             self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
 
         self._update_merge_button()
         self._update_selection_summary()
+        self._update_clean_duplicates_button()
+
+    def _update_clean_duplicates_button(self) -> None:
+        total_backed_up = sum(
+            g.matched_folder.matched_files for g in self._groups if g.matched_folder is not None
+        )
+        if total_backed_up > 0:
+            self.btn_clean_duplicates.setText(f"Limpiar SD ({total_backed_up} ya en Drive)")
+            self.btn_clean_duplicates.setVisible(True)
+        else:
+            self.btn_clean_duplicates.setVisible(False)
+
+    def _delete_group_backed_up(self, group_id: str) -> None:
+        target = next((g for g in self._groups if g.group_id == group_id), None)
+        if target is None or target.matched_folder is None:
+            return
+        match = target.matched_folder
+        if match.matched_files <= 0:
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Confirmar borrado en la SD",
+            f"Se borrarán de la SD {match.matched_files} archivo(s) que ya están verificados en:\n"
+            f"  {match.existing.year}\\{match.existing.folder_name}\n\n"
+            "Las copias en Google Drive NO se tocarán.\n"
+            "¿Quieres continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self._stop_thumbnails()
+        thm_list = self._scan_result.thm_files if self._scan_result else []
+        res = delete_backed_up_from_source([target], thm_files=thm_list, clean_all_thm=False)
+        msg = (
+            f"Archivos eliminados de la SD: {res.deleted_files}\n"
+            f"Miniaturas .THM eliminadas: {res.deleted_thm_files}\n"
+            f"Espacio liberado: {format_bytes(res.freed_bytes)}"
+        )
+        if res.errors:
+            msg += f"\n\nErrores ({len(res.errors)}):\n" + "\n".join(res.errors[:5])
+        QMessageBox.information(self, "Limpieza completada", msg)
+        self.rescan_current_source()
+
+    def _delete_all_backed_up(self) -> None:
+        matched_groups = [
+            g for g in self._groups if g.matched_folder is not None and g.matched_folder.matched_files > 0
+        ]
+        if not matched_groups:
+            return
+        total_files = sum(g.matched_folder.matched_files for g in matched_groups)  # type: ignore[union-attr]
+        thm_count = len(self._scan_result.thm_files) if self._scan_result else 0
+        folders_preview = "\n".join(
+            f"  • {g.matched_folder.existing.year}\\{g.matched_folder.existing.folder_name} "  # type: ignore[union-attr]
+            f"({g.matched_folder.matched_files} archivos)"  # type: ignore[union-attr]
+            for g in matched_groups[:8]
+        )
+        if len(matched_groups) > 8:
+            folders_preview += f"\n  … y {len(matched_groups) - 8} carpeta(s) más"
+
+        thm_line = f"\nTambién se eliminarán {thm_count} miniaturas .THM." if thm_count else ""
+        reply = QMessageBox.question(
+            self,
+            "Limpiar SD (archivos ya en Drive)",
+            f"Se borrarán de la SD {total_files} archivo(s) verificados en Drive:{thm_line}\n\n"
+            f"{folders_preview}\n\n"
+            "Las copias en Google Drive NO se tocarán (ni tampoco AVF_INFO).\n"
+            "¿Quieres continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self._stop_thumbnails()
+        thm_list = self._scan_result.thm_files if self._scan_result else []
+        res = delete_backed_up_from_source(
+            matched_groups,
+            thm_files=thm_list,
+            clean_all_thm=True,
+        )
+        msg = (
+            f"Archivos eliminados de la SD: {res.deleted_files}\n"
+            f"Miniaturas .THM eliminadas: {res.deleted_thm_files}\n"
+            f"Espacio liberado: {format_bytes(res.freed_bytes)}"
+        )
+        if res.errors:
+            msg += f"\n\nErrores ({len(res.errors)}):\n" + "\n".join(res.errors[:5])
+        QMessageBox.information(self, "Limpieza completada", msg)
+        self.rescan_current_source()
 
     def _on_card_selection_changed(self, group_id: str, checked: bool) -> None:
         if checked:
