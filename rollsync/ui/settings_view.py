@@ -22,7 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from rollsync.autostart import set_windows_autostart
+from rollsync.autostart import (
+    is_sd_watcher_registered,
+    register_sd_watcher_task,
+    set_windows_autostart,
+    unregister_sd_watcher_task,
+)
 from rollsync.config import AppConfig, save_config
 from rollsync.models import ImageOutputFormat, VideoOutputFormat, VideoQualityPreset
 from rollsync.utils import find_media_binary
@@ -195,22 +200,102 @@ class SettingsView(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        self.chk_auto_open = QCheckBox("Abrir ventana automáticamente al insertar la SD")
-        self.chk_auto_open.setChecked(self.config.auto_open_on_sd_insert)
-        self.chk_tray = QCheckBox("Minimizar a la bandeja del sistema al cerrar la ventana")
+        # Opción recomendada: Task Scheduler (0 MB en reposo)
+        task_title = QLabel("Detección automática mediante Windows (recomendado — 0 MB en memoria)")
+        task_title.setStyleSheet("font-weight: 600;")
+        layout.addWidget(task_title)
+
+        task_desc = QLabel(
+            "Registra una tarea en el Programador de tareas de Windows que se dispara solo "
+            "cuando insertas una unidad extraíble: si detecta la SD de tu cámara, abre RollSync; "
+            "cuando cierras la ventana, RollSync se cierra por completo."
+        )
+        task_desc.setObjectName("MutedText")
+        task_desc.setWordWrap(True)
+        layout.addWidget(task_desc)
+
+        task_row = QHBoxLayout()
+        self.lbl_task_status = QLabel()
+        task_row.addWidget(self.lbl_task_status)
+        task_row.addStretch()
+
+        self.btn_install_task = QPushButton("Activar detección automática")
+        self.btn_install_task.setObjectName("PrimaryButton")
+        self.btn_install_task.clicked.connect(self._install_sd_task)
+        task_row.addWidget(self.btn_install_task)
+
+        self.btn_remove_task = QPushButton("Desactivar")
+        self.btn_remove_task.clicked.connect(self._remove_sd_task)
+        task_row.addWidget(self.btn_remove_task)
+        layout.addLayout(task_row)
+
+        self._refresh_task_status()
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet("color: #262b36;")
+        layout.addWidget(sep)
+
+        tray_title = QLabel("Modo opcional en segundo plano (bandeja del sistema)")
+        tray_title.setStyleSheet("font-weight: 600;")
+        layout.addWidget(tray_title)
+
+        self.chk_tray = QCheckBox(
+            "Mantener activo en la bandeja del sistema al cerrar la ventana (ocupa RAM en segundo plano)"
+        )
         self.chk_tray.setChecked(self.config.minimize_to_tray_on_close)
+        self.chk_auto_open = QCheckBox(
+            "Traer ventana al frente al insertar la SD (solo si RollSync está abierto o en bandeja)"
+        )
+        self.chk_auto_open.setChecked(self.config.auto_open_on_sd_insert)
         self.chk_autostart = QCheckBox("Iniciar RollSync minimizado al arrancar Windows")
         self.chk_autostart.setChecked(self.config.start_with_windows)
 
-        layout.addWidget(self.chk_auto_open)
         layout.addWidget(self.chk_tray)
+        layout.addWidget(self.chk_auto_open)
         layout.addWidget(self.chk_autostart)
 
         return self._wrap_panel(
             panel,
             "Sistema y detección automática",
-            "Configura cómo se comporta RollSync en segundo plano con Windows y al conectar la tarjeta SD.",
+            "Por defecto RollSync se cierra del todo al pulsar la X. Usa la tarea de Windows para abrirlo solo al meter la SD.",
         )
+
+    def _refresh_task_status(self) -> None:
+        registered = is_sd_watcher_registered()
+        if registered:
+            self.lbl_task_status.setText("● Tarea de Windows activa")
+            self.lbl_task_status.setObjectName("BadgeOk")
+            self.btn_install_task.setText("Reinstalar tarea")
+            self.btn_remove_task.setEnabled(True)
+        else:
+            self.lbl_task_status.setText("Tarea no activada")
+            self.lbl_task_status.setObjectName("BadgeNeutral")
+            self.btn_install_task.setText("Activar detección automática")
+            self.btn_remove_task.setEnabled(False)
+        self.lbl_task_status.style().unpolish(self.lbl_task_status)
+        self.lbl_task_status.style().polish(self.lbl_task_status)
+
+    def _install_sd_task(self) -> None:
+        ok, msg = register_sd_watcher_task()
+        self._refresh_task_status()
+        if ok:
+            QMessageBox.information(
+                self,
+                "Detección activada",
+                "Tarea 'RollSync-SD-Watcher' registrada en el Programador de tareas de Windows.\n\n"
+                "RollSync se abrirá automáticamente al insertar tu SD sin quedarse en memoria.",
+            )
+        else:
+            QMessageBox.warning(self, "No se pudo registrar la tarea", msg)
+
+    def _remove_sd_task(self) -> None:
+        ok, msg = unregister_sd_watcher_task()
+        self._refresh_task_status()
+        if ok:
+            QMessageBox.information(self, "Detección desactivada", msg or "Tarea eliminada.")
+        else:
+            QMessageBox.warning(self, "Error", msg)
 
     def _build_share_tab(self) -> QWidget:
         panel = self._panel()
