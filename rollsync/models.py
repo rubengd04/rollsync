@@ -114,6 +114,48 @@ class ScanResult:
 
 
 @dataclass(slots=True)
+class ExistingFolder:
+    """Carpeta de día o evento ya existente en el destino (ej. Google Drive)."""
+
+    path: Path
+    folder_name: str
+    year: int
+    start_date: date
+    end_date: date
+    event_name: str = ""
+    file_stems: set[str] = field(default_factory=set)
+
+    @property
+    def is_multi_day(self) -> bool:
+        return self.start_date != self.end_date
+
+    @property
+    def file_count(self) -> int:
+        return len(self.file_stems)
+
+    def covers_date(self, target: date) -> bool:
+        return self.start_date <= target <= self.end_date
+
+
+@dataclass(slots=True)
+class FolderMatch:
+    """Resultado de emparejar un EventGroup con una carpeta ya existente."""
+
+    existing: ExistingFolder
+    matched_files: int
+    total_files: int
+    reason: str  # "files", "range", "date"
+
+    @property
+    def new_files(self) -> int:
+        return max(0, self.total_files - self.matched_files)
+
+    @property
+    def is_complete(self) -> bool:
+        return self.total_files > 0 and self.matched_files >= self.total_files
+
+
+@dataclass(slots=True)
 class EventGroup:
     """Grupo de archivos que irán a una misma carpeta destino (un día o varios días)."""
 
@@ -122,6 +164,7 @@ class EventGroup:
     files: list[MediaFile]
     name: str = ""
     included: bool = True
+    matched_folder: FolderMatch | None = None
 
     @property
     def start_date(self) -> date:

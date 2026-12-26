@@ -53,6 +53,8 @@ class AppConfig:
     cutoff_hour: int = 6
     folder_separator: str = FOLDER_SEPARATOR
     clear_sd_after_transfer: bool = True
+    skip_existing_files: bool = True
+    auto_compress_on_import: bool = True
     minimize_to_tray_on_close: bool = True
     auto_open_on_sd_insert: bool = True
     start_with_windows: bool = False
@@ -70,8 +72,19 @@ class AppConfig:
 
     share: ShareConfig = field(default_factory=ShareConfig)
 
-    def to_compression_settings(self) -> CompressionSettings:
+    def to_compression_settings(self, force_auto_flag: bool = True) -> CompressionSettings:
         """Convierte los campos de compresión a un CompressionSettings tipado."""
+        if force_auto_flag and not self.auto_compress_on_import:
+            return CompressionSettings(
+                image_format=ImageOutputFormat.ORIGINAL,
+                jpeg_quality=max(10, min(100, int(self.jpeg_quality))),
+                webp_quality=max(10, min(100, int(self.webp_quality))),
+                video_format=VideoOutputFormat.ORIGINAL,
+                video_preset=_safe_enum(VideoQualityPreset, self.video_preset, VideoQualityPreset.BALANCED),
+                video_audio_bitrate=self.video_audio_bitrate or "128k",
+                ffmpeg_path=self.ffmpeg_path.strip(),
+                ffprobe_path=self.ffprobe_path.strip(),
+            )
         return CompressionSettings(
             image_format=_safe_enum(ImageOutputFormat, self.image_format, ImageOutputFormat.JPEG),
             jpeg_quality=max(10, min(100, int(self.jpeg_quality))),
@@ -82,6 +95,36 @@ class AppConfig:
             ffmpeg_path=self.ffmpeg_path.strip(),
             ffprobe_path=self.ffprobe_path.strip(),
         )
+
+    def compression_summary_label(self) -> str:
+        """Resumen corto del perfil de compresión automática activo."""
+        if not self.auto_compress_on_import:
+            return "Sin compresión automática (copia directa)"
+        img_fmt = _safe_enum(ImageOutputFormat, self.image_format, ImageOutputFormat.JPEG)
+        vid_fmt = _safe_enum(VideoOutputFormat, self.video_format, VideoOutputFormat.MP4_H264)
+        vid_preset = _safe_enum(VideoQualityPreset, self.video_preset, VideoQualityPreset.BALANCED)
+
+        if img_fmt == ImageOutputFormat.JPEG:
+            img_part = f"JPG {self.jpeg_quality}%"
+        elif img_fmt == ImageOutputFormat.WEBP:
+            img_part = f"WebP {self.webp_quality}%"
+        elif img_fmt == ImageOutputFormat.PNG:
+            img_part = "PNG"
+        else:
+            img_part = "Fotos original"
+
+        if vid_fmt == VideoOutputFormat.MP4_H264:
+            vid_part = f"MP4 H.264 (CRF {vid_preset.crf})"
+        elif vid_fmt == VideoOutputFormat.MOV_H264:
+            vid_part = f"MOV H.264 (CRF {vid_preset.crf})"
+        elif vid_fmt == VideoOutputFormat.MKV_H264:
+            vid_part = f"MKV H.264 (CRF {vid_preset.crf})"
+        elif vid_fmt == VideoOutputFormat.WEBM_VP9:
+            vid_part = f"WebM VP9 (CRF {min(40, vid_preset.crf + 8)})"
+        else:
+            vid_part = "Vídeos original"
+
+        return f"{img_part} · {vid_part}"
 
 
 def _safe_enum(enum_cls, value: str, default):
