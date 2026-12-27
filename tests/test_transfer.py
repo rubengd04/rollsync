@@ -11,7 +11,11 @@ from rollsync.organizer import (
     group_media_by_day,
     reconcile_groups_with_existing,
 )
-from rollsync.transfer import delete_backed_up_from_source, execute_transfer_plan
+from rollsync.transfer import (
+    compress_folders_in_place,
+    delete_backed_up_from_source,
+    execute_transfer_plan,
+)
 
 
 def test_transfer_verifies_and_cleans_sd_preserving_avf_info(tmp_path: Path):
@@ -171,3 +175,37 @@ def test_delete_backed_up_from_source_only_removes_verified_files(tmp_path: Path
     assert not thm.exists()
     assert avf_file.exists(), "AVF_INFO nunca debe borrarse"
     assert (drive_event / "DSC03453.JPG").exists(), "La copia en Drive nunca debe borrarse"
+
+
+def test_compress_folders_in_place_replaces_and_handles_format_change(tmp_path: Path):
+    folder_a = tmp_path / "Evento A"
+    folder_b = tmp_path / "Evento B"
+    folder_a.mkdir()
+    folder_b.mkdir()
+
+    img_a = folder_a / "DSC00001.JPG"
+    img_b = folder_b / "DSC00002.JPG"
+    Image.effect_noise((640, 480), 40).convert("RGB").save(img_a, format="JPEG", quality=98)
+    Image.effect_noise((640, 480), 40).convert("RGB").save(img_b, format="JPEG", quality=98)
+
+    orig_a = img_a.stat().st_size
+    summary_jpg = compress_folders_in_place(
+        [folder_a],
+        CompressionSettings(image_format=ImageOutputFormat.JPEG, jpeg_quality=75),
+    )
+    assert summary_jpg.processed_count == 1
+    assert summary_jpg.error_count == 0
+    assert img_a.exists()
+    assert img_a.stat().st_size < orig_a
+    # No debe dejar archivos duplicados ni temporales
+    assert [p.name for p in folder_a.iterdir()] == ["DSC00001.JPG"]
+
+    # Cambio de formato (.JPG -> .webp) dentro de la misma carpeta
+    summary_webp = compress_folders_in_place(
+        [folder_b],
+        CompressionSettings(image_format=ImageOutputFormat.WEBP, webp_quality=75),
+    )
+    assert summary_webp.processed_count == 1
+    assert summary_webp.error_count == 0
+    assert not img_b.exists()
+    assert (folder_b / "DSC00002.webp").exists()
