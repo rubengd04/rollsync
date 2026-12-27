@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RollSync</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Cabecera superior -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+            <circle cx="12" cy="13" r="3"/>
+          </svg>
+        </div>
+        <span class="brand-name">RollSync</span>
+        <span id="sd-badge" class="pill pill-neutral">SD no detectada</span>
+      </div>
+
+      <nav class="main-nav" role="tablist">
+        <button class="nav-tab active" data-tab="import">Importar SD</button>
+        <button class="nav-tab" data-tab="compress">Comprimir carpetas</button>
+        <button class="nav-tab" data-tab="settings">Ajustes</button>
+      </nav>
+
+      <div class="header-actions">
+        <button id="btn-open-source" class="btn btn-ghost">Abrir carpeta…</button>
+        <button id="btn-open-share" class="btn btn-ghost">Compartir Drive…</button>
+      </div>
+    </header>
+
+    <!-- Contenido principal -->
+    <main class="main-content">
+      <!-- ==================== TAB 1: IMPORTAR SD ==================== -->
+      <section id="tab-import" class="tab-view active">
+        <div class="panel toolbar-panel">
+          <div class="dest-row">
+            <label for="input-dest" class="field-label">Destino</label>
+            <input id="input-dest" type="text" class="input mono" placeholder="G:\Mi unidad\Camarita" />
+            <button id="btn-browse-dest" class="btn">Cambiar…</button>
+          </div>
+          <div class="meta-row">
+            <div class="pills-group">
+              <span id="pill-compress" class="pill pill-ok">Compresión auto</span>
+              <span id="pill-cutoff" class="pill pill-neutral">Corte: 6 h</span>
+              <span id="pill-clear" class="pill pill-neutral">Vaciar SD: Sí</span>
+              <button id="btn-goto-settings" class="btn btn-sm">Ajustes…</button>
+            </div>
+            <div class="actions-group">
+              <button id="btn-merge" class="btn btn-sm" disabled>Agrupar seleccionados (0)</button>
+              <button id="btn-rescan" class="btn btn-sm">Volver a escanear</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="scan-status" class="status-line">
+          Buscando tarjeta SD…
+        </div>
+
+        <div id="cards-list" class="cards-scroll"></div>
+
+        <!-- Panel de progreso de transferencia -->
+        <div id="transfer-progress" class="panel progress-panel hidden">
+          <div class="progress-head">
+            <span id="transfer-file">Preparando…</span>
+            <span id="transfer-count" class="muted">0 / 0</span>
+          </div>
+          <div class="progress-track">
+            <div id="transfer-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <pre id="transfer-log" class="log-box"></pre>
+        </div>
+
+        <!-- Barra inferior fija -->
+        <footer class="bottom-bar">
+          <span id="selection-summary" class="muted">Sin archivos seleccionados.</span>
+          <div class="bottom-actions">
+            <button id="btn-open-dest" class="btn">Abrir destino</button>
+            <button id="btn-clean-dups" class="btn btn-danger hidden">Limpiar SD</button>
+            <button id="btn-share-last" class="btn hidden">Compartir última carpeta…</button>
+            <button id="btn-cancel-transfer" class="btn btn-danger hidden">Cancelar</button>
+            <button id="btn-start-transfer" class="btn btn-primary" disabled>Procesar y mover</button>
+          </div>
+        </footer>
+      </section>
+
+      <!-- ==================== TAB 2: COMPRIMIR CARPETAS ==================== -->
+      <section id="tab-compress" class="tab-view">
+        <div class="section-header">
+          <div>
+            <h2>Comprimir carpetas</h2>
+            <p class="muted">
+              Selecciona una o varias carpetas desde el explorador de archivos. Sus fotos y vídeos se
+              comprimirán y convertirán directamente dentro de ellas, manteniendo la resolución original.
+            </p>
+          </div>
+          <div class="actions-group">
+            <button id="btn-add-compress-folder" class="btn btn-primary">Añadir carpeta…</button>
+            <button id="btn-clear-compress" class="btn" disabled>Vaciar lista</button>
+          </div>
+        </div>
+
+        <div id="compress-folders-list" class="folder-queue">
+          <div class="empty-state">Pulsa «Añadir carpeta…» para elegir una o varias carpetas.</div>
+        </div>
+
+        <div class="panel form-grid">
+          <div class="form-row">
+            <label>Fotos</label>
+            <div class="inline-controls">
+              <select id="cmp-img-fmt" class="select">
+                <option value="jpg">JPG optimizado</option>
+                <option value="webp">WebP</option>
+                <option value="png">PNG</option>
+                <option value="original">Sin recomprimir</option>
+              </select>
+              <span class="muted">Calidad JPG</span>
+              <input id="cmp-jpg-q" type="number" min="30" max="100" value="84" class="input input-num" />
+            </div>
+          </div>
+          <div class="form-row">
+            <label>Vídeos</label>
+            <div class="inline-controls">
+              <select id="cmp-vid-fmt" class="select">
+                <option value="mp4">MP4 universal (H.264 + AAC)</option>
+                <option value="mov">MOV (H.264 + AAC)</option>
+                <option value="mkv">MKV (H.264 + AAC)</option>
+                <option value="webm">WebM (VP9 + Opus)</option>
+                <option value="original">Sin recomprimir</option>
+              </select>
+              <select id="cmp-vid-preset" class="select">
+                <option value="high">Alta calidad (CRF 19)</option>
+                <option value="balanced" selected>Equilibrada (CRF 22)</option>
+                <option value="compact">Máximo ahorro (CRF 26)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="compress-progress" class="panel progress-panel hidden">
+          <div class="progress-head">
+            <span id="compress-file">Preparando…</span>
+            <span id="compress-count" class="muted">0 / 0</span>
+          </div>
+          <div class="progress-track">
+            <div id="compress-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <pre id="compress-log" class="log-box"></pre>
+        </div>
+
+        <footer class="bottom-bar">
+          <span id="compress-status" class="muted">No hay carpetas seleccionadas.</span>
+          <div class="bottom-actions">
+            <button id="btn-cancel-compress" class="btn btn-danger hidden">Cancelar</button>
+            <button id="btn-start-compress" class="btn btn-primary" disabled>Comprimir carpetas</button>
+          </div>
+        </footer>
+      </section>
+
+      <!-- ==================== TAB 3: AJUSTES ==================== -->
+      <section id="tab-settings" class="tab-view">
+        <div class="subnav" role="tablist">
+          <button class="subtab active" data-subtab="general">General</button>
+          <button class="subtab" data-subtab="compression">Compresión</button>
+          <button class="subtab" data-subtab="system">Sistema</button>
+          <button class="subtab" data-subtab="share">Compartir</button>
+        </div>
+
+        <div class="settings-body">
+          <!-- Sub-tab General -->
+          <div id="subtab-general" class="subtab-pane active">
+            <h3>Organización y transferencia</h3>
+            <p class="muted">Carpeta destino, corte horario de fiestas y limpieza automática de la tarjeta SD.</p>
+            <div class="panel form-grid">
+              <div class="form-row">
+                <label for="set-dest">Carpeta destino por defecto</label>
+                <div class="inline-controls grow">
+                  <input id="set-dest" type="text" class="input mono grow" />
+                  <button id="btn-set-dest" class="btn">Elegir…</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="set-sd-label">Etiqueta de la SD</label>
+                <input id="set-sd-label" type="text" class="input" />
+              </div>
+              <div class="form-row">
+                <label for="set-cutoff">Corte de madrugada (horas)</label>
+                <input id="set-cutoff" type="number" min="0" max="12" class="input input-num" />
+              </div>
+              <div class="form-row switch-row">
+                <label for="set-clear-sd">Vaciar la SD automáticamente tras verificar la copia</label>
+                <label class="switch"><input id="set-clear-sd" type="checkbox" /><span class="slider"></span></label>
+              </div>
+              <div class="form-row switch-row">
+                <label for="set-skip-existing">Omitir archivos ya existentes en destino</label>
+                <label class="switch"><input id="set-skip-existing" type="checkbox" /><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab Compresión -->
+          <div id="subtab-compression" class="subtab-pane">
+            <h3>Compresión y conversión automática</h3>
+            <p class="muted">Se aplica al mover desde la SD manteniendo siempre la resolución original y los metadatos EXIF.</p>
+            <div class="panel form-grid">
+              <div class="form-row switch-row">
+                <label for="set-auto-compress">Comprimir y convertir automáticamente al importar desde la SD</label>
+                <label class="switch"><input id="set-auto-compress" type="checkbox" /><span class="slider"></span></label>
+              </div>
+              <div class="form-row">
+                <label for="set-img-fmt">Formato de salida fotos</label>
+                <select id="set-img-fmt" class="select">
+                  <option value="jpg">JPG optimizado (recomendado)</option>
+                  <option value="webp">WebP</option>
+                  <option value="png">PNG</option>
+                  <option value="original">Sin recomprimir (copia directa)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="set-jpg-q">Calidad JPEG (30–100)</label>
+                <input id="set-jpg-q" type="number" min="30" max="100" class="input input-num" />
+              </div>
+              <div class="form-row">
+                <label for="set-webp-q">Calidad WebP (30–100)</label>
+                <input id="set-webp-q" type="number" min="30" max="100" class="input input-num" />
+              </div>
+              <div class="form-row">
+                <label for="set-vid-fmt">Formato de salida vídeos</label>
+                <select id="set-vid-fmt" class="select">
+                  <option value="mp4">MP4 universal (H.264 + AAC)</option>
+                  <option value="mov">MOV (H.264 + AAC)</option>
+                  <option value="mkv">MKV (H.264 + AAC)</option>
+                  <option value="webm">WebM (VP9 + Opus)</option>
+                  <option value="original">Sin recomprimir (copia directa)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="set-vid-preset">Calidad / compresión vídeo</label>
+                <select id="set-vid-preset" class="select">
+                  <option value="high">Alta calidad (CRF 19)</option>
+                  <option value="balanced">Equilibrada (CRF 22)</option>
+                  <option value="compact">Máximo ahorro (CRF 26)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="set-ffmpeg">Ruta FFmpeg (opcional)</label>
+                <input id="set-ffmpeg" type="text" class="input mono" placeholder="Detectado automáticamente" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab Sistema -->
+          <div id="subtab-system" class="subtab-pane">
+            <h3>Sistema y detección automática</h3>
+            <p class="muted">RollSync se cierra por completo al pulsar la X (0 MB en reposo).</p>
+            <div class="panel task-card">
+              <div class="task-info">
+                <strong>Detección automática mediante Windows (0 MB en memoria)</strong>
+                <p class="muted">
+                  Usa el Programador de tareas de Windows para detectar cuándo insertas la tarjeta SD
+                  y abrir RollSync sin ventana de consola ni procesos residentes.
+                </p>
+              </div>
+              <div class="task-controls">
+                <span id="task-status-badge" class="pill pill-neutral">Tarea no activada</span>
+                <div class="actions-group">
+                  <button id="btn-install-task" class="btn btn-primary">Activar detección automática</button>
+                  <button id="btn-remove-task" class="btn">Desactivar</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab Compartir -->
+          <div id="subtab-share" class="subtab-pane">
+            <h3>Compartir carpeta (Google Drive API y correo)</h3>
+            <p class="muted">Configura tus credenciales OAuth2 de Google Drive y el servidor SMTP para enviarte enlaces.</p>
+            <div class="panel form-grid">
+              <div class="form-row">
+                <label for="set-drive-root">Raíz de Google Drive local</label>
+                <input id="set-drive-root" type="text" class="input mono" />
+              </div>
+              <div class="form-row">
+                <label for="set-creds">Credenciales Drive API</label>
+                <div class="inline-controls grow">
+                  <input id="set-creds" type="text" class="input mono grow" placeholder="credentials.json" />
+                  <button id="btn-browse-creds" class="btn">Elegir…</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="set-smtp-host">Servidor SMTP</label>
+                <div class="inline-controls grow">
+                  <input id="set-smtp-host" type="text" class="input grow" />
+                  <input id="set-smtp-port" type="number" min="1" max="65535" class="input input-num" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="set-smtp-user">Correo remitente</label>
+                <input id="set-smtp-user" type="email" class="input" placeholder="tu.correo@gmail.com" />
+              </div>
+              <div class="form-row">
+                <label for="set-smtp-pass">Contraseña de aplicación</label>
+                <input id="set-smtp-pass" type="password" class="input" placeholder="16 caracteres" />
+              </div>
+              <div class="form-row">
+                <label for="set-recipient">Correo destinatario</label>
+                <input id="set-recipient" type="email" class="input" placeholder="Opcional (por defecto, el remitente)" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="bottom-bar">
+          <span class="muted">Guardado en %APPDATA%\RollSync\config.json</span>
+          <button id="btn-save-settings" class="btn btn-primary">Guardar ajustes</button>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Compartir carpeta de Drive -->
+  <div id="modal-share" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Compartir carpeta de Google Drive</h3>
+        <button class="btn-icon" data-close-modal="modal-share">✕</button>
+      </div>
+      <p class="muted">
+        Elige una carpeta dentro de tu Google Drive para activarle acceso público y obtener su enlace.
+      </p>
+      <div class="inline-controls">
+        <input id="share-folder" type="text" class="input mono grow" />
+        <button id="btn-share-browse" class="btn">Elegir…</button>
+      </div>
+      <button id="btn-share-generate" class="btn btn-primary full-width">1. Hacer pública y obtener enlace</button>
+      <input id="share-link" type="text" class="input mono" readonly placeholder="Aquí aparecerá el enlace público…" />
+      <div class="share-actions">
+        <button id="btn-share-copy" class="btn" disabled>Copiar enlace</button>
+        <button id="btn-share-email" class="btn" disabled>Enviar por correo</button>
+        <button id="btn-share-wa" class="btn" disabled>Abrir en WhatsApp</button>
+      </div>
+      <div id="share-status" class="muted"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirmación reutilizable -->
+  <div id="modal-confirm" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <h3 id="confirm-title">Confirmar</h3>
+      <p id="confirm-body" class="confirm-text"></p>
+      <div class="modal-footer">
+        <button id="confirm-cancel" class="btn">Cancelar</button>
+        <button id="confirm-ok" class="btn btn-primary">Continuar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast flotante -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
