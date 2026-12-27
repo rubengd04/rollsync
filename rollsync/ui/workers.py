@@ -19,7 +19,7 @@ from rollsync.models import (
     TransferSummary,
 )
 from rollsync.scanner import scan_media_source
-from rollsync.transfer import execute_transfer_plan
+from rollsync.transfer import compress_folders_in_place, execute_transfer_plan
 
 
 class ScanWorker(QThread):
@@ -146,6 +146,44 @@ class TransferWorker(QThread):
             cancel_check=lambda: self._cancelled,
         )
         self.finished_transfer.emit(summary)
+
+
+class InPlaceCompressWorker(QThread):
+    """Comprime fotos y vídeos directamente dentro de las carpetas seleccionadas."""
+
+    progress_changed = Signal(int, int, str, float)
+    log_message = Signal(str)
+    finished_compress = Signal(object)  # TransferSummary
+
+    def __init__(
+        self,
+        folders: list[Path],
+        settings: CompressionSettings,
+        *,
+        ffprobe_path: str = "",
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.folders = list(folders)
+        self.settings = settings
+        self.ffprobe_path = ffprobe_path
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        summary = compress_folders_in_place(
+            self.folders,
+            self.settings,
+            ffprobe_path=self.ffprobe_path,
+            file_progress_cb=lambda idx, total, name, frac: self.progress_changed.emit(
+                idx, total, name, frac
+            ),
+            log_cb=lambda msg: self.log_message.emit(msg),
+            cancel_check=lambda: self._cancelled,
+        )
+        self.finished_compress.emit(summary)
 
 
 def qimage_to_pixmap(qimg: QImage, width: int = 84, height: int = 63) -> QPixmap:

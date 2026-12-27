@@ -11,10 +11,12 @@ from rollsync.models import (
     CompressionSettings,
     EventGroup,
     FileTransferOutcome,
+    MediaFile,
     MediaType,
     PlannedFolder,
     TransferSummary,
 )
+from rollsync.scanner import scan_media_source
 
 
 def resolve_collision_path(target_dir: Path, filename: str) -> Path:
@@ -266,3 +268,128 @@ def delete_backed_up_from_source(
                 result.errors.append(f"No se pudo borrar {thm.name}: {exc}")
 
     return result
+
+
+def compress_folders_in_place(
+    folders: list[Path],
+    settings: CompressionSettings,
+    *,
+    ffprobe_path: str = "",
+    file_progress_cb: Callable[[int, int, str, float], None] | None = None,
+    log_cb: Callable[[str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> TransferSummary:
+    """Comprime y convierte los archivos multimedia directamente dentro de sus mismas carpetas.
+
+    Cada archivo se escribe primero en un temporal y se sustituye atómicamente solo
+    si la conversión termina bien. Si cambia la extensión (ej. .AVI -> .mp4 o .JPG -> .webp),
+    se elimina el archivo original tras verificar la nueva salida.
+    """
+    summary = TransferSummary()
+    all_files: list[MediaFile] = []
+    seen_paths: set[Path] = set()
+
+    for folder in folders:
+        if not folder.is_dir():
+            summary.errors.append(f"Carpeta no encontrada: {folder}")
+            continue
+        scan = scan_media_source(folder, ffprobe_path=ffprobe_path, recursive=True)
+        for err in scan.errors:
+            summary.errors.append(err)
+        for mf in scan.media_files:
+            resolved = mf.path.resolve()
+            if resolved not in seen_paths:
+                seen_paths.add(resolved)
+                all_files.append(mf)
+
+    total_files = len(all_files)
+    if total_files == 0:
+        if log_cb:
+            log_cb("No se encontraron fotos ni vídeos compatibles en las carpetas seleccionadas.")
+        return summary
+
+    for idx, mf in enumerate(all_files, start=1):
+        if cancel_check and cancel_check():
+            summary.cancelled = True
+            if log_cb:
+                log_cb("Compresión cancelada por el usuario.")
+            break
+
+        out_name = get_target_filename(mf, settings)
+        dest_path = mf.path.parent / out_name
+        same_target = dest_path.resolve() == mf.path.resolve() or (
+            dest_path.name.casefold() == mf.path.name.casefold()
+        )
+
+        if file_progress_cb:
+            file_progress_cb(idx, total_files, mf.name, 0.0)
+
+        try:
+            if mf.media_type == MediaType.IMAGE:
+                orig_b, out_b = process_image(
+                    mf.path,
+                    dest_path,
+                    settings,
+                    captured_at=mf.captured_at,
+                )
+            else:
+                def _on_vid_progress(fraction: float, _i=idx, _n=mf.name) -> None:
+                    if file_progress_cb:
+                        file_progress_cb(_i, total_files, _n, fraction)
+
+                orig_b, out_b = process_video(
+                    mf.path,
+                    dest_path,
+                    settings,
+                    captured_at=mf.captured_at,
+                    progress_cb=_on_vid_progress,
+                    cancel_check=cancel_check,
+                )
+
+            if not _verify_output(dest_path):
+                raise RuntimeError("El archivo comprimido no pasó la verificación de tamaño.")
+
+            # Si cambió el nombre/extensión, borrar el original una vez verificada la salida
+            if not same_target and mf.path.exists():
+                try:
+                    mf.path.unlink()
+                except OSError as exc:
+                    summary.errors.append(f"No se pudo eliminar original {mf.path.name}: {exc}")
+
+            summary.outcomes.append(
+                FileTransferOutcome(
+                    source=mf.path,
+                    destination=dest_path,
+                    original_bytes=orig_b,
+                    output_bytes=out_b,
+                    status="ok",
+                )
+            )
+            if log_cb:
+                ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
+                log_cb(f"OK: {mf.path.parent.name}\\{dest_path.name} ({ratio:+.0f}%)")
+            if file_progress_cb:
+                file_progress_cb(idx, total_files, mf.name, 1.0)
+
+        except InterruptedError:
+            summary.cancelled = True
+            if log_cb:
+                log_cb(f"Cancelado durante {mf.name}")
+            break
+        except Exception as exc:
+            err_msg = f"Error con {mf.name}: {exc}"
+            summary.errors.append(err_msg)
+            summary.outcomes.append(
+                FileTransferOutcome(
+                    source=mf.path,
+                    destination=None,
+                    original_bytes=mf.size_bytes,
+                    output_bytes=0,
+                    status="error",
+                    message=str(exc),
+                )
+            )
+            if log_cb:
+                log_cb(err_msg)
+
+    return summary
