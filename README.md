@@ -1,6 +1,6 @@
 # RollSync
 
-Aplicación de escritorio para Windows (Python + PySide6 + Pillow + FFmpeg) que automatiza la descarga, organización por fechas/eventos, compresión y conversión universal de fotos y vídeos desde una cámara digital antigua (SD) hacia una carpeta local o Google Drive.
+Aplicación de escritorio para Windows (Python + pywebview / WebView2 + Pillow + FFmpeg) que automatiza la descarga, organización por fechas/eventos, compresión y conversión universal de fotos y vídeos desde una cámara digital antigua (SD) hacia una carpeta local o Google Drive.
 
 ## Funcionalidades
 
@@ -84,7 +84,8 @@ rollsync/
 │   ├── media_processor.py   # Compresión Pillow y transcodificación FFmpeg
 │   ├── transfer.py          # Transferencia verificada y limpieza segura
 │   ├── sharing/             # Drive API + correo SMTP / WhatsApp
-│   └── ui/                  # Interfaz PySide6 (Importar, Conversor, Ajustes)
+│   ├── web_api.py           # Puente Python <-> JS (pywebview)
+│   └── web_ui/              # Interfaz moderna HTML/CSS/JS (WebView2)
 ├── scripts/
 │   └── launch_rollsync.vbs  # Lanzador silencioso sin consola
 └── tests/                   # Tests unitarios e integración
