@@ -1,20 +1,20 @@
-"""Pestaña de conversor/compresor independiente con soporte drag-and-drop."""
+"""Pestaña de compresión y conversión directa dentro de carpetas seleccionadas."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -25,51 +25,24 @@ from PySide6.QtWidgets import (
 from rollsync.config import AppConfig
 from rollsync.models import (
     CompressionSettings,
-    EventGroup,
     ImageOutputFormat,
-    PlannedFolder,
     TransferSummary,
     VideoOutputFormat,
     VideoQualityPreset,
 )
 from rollsync.scanner import scan_media_source
-from rollsync.ui.workers import TransferWorker
+from rollsync.ui.workers import InPlaceCompressWorker
 from rollsync.utils import format_bytes
 
 
-class _DropListWidget(QListWidget):
-    def __init__(self, on_paths_dropped, parent=None) -> None:
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-        self._on_paths_dropped = on_paths_dropped
-
-    def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            super().dragEnterEvent(event)
-
-    def dragMoveEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            super().dragMoveEvent(event)
-
-    def dropEvent(self, event) -> None:
-        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
-        if paths:
-            self._on_paths_dropped(paths)
-            event.acceptProposedAction()
-
-
 class ConverterView(QWidget):
-    """Permite convertir o recomprimir archivos o carpetas sueltas (ej. Drive antiguo)."""
+    """Permite elegir una o varias carpetas y comprimir sus medios dentro de ellas mismas."""
 
     def __init__(self, config: AppConfig, parent=None) -> None:
         super().__init__(parent)
         self.config = config
-        self._paths: list[Path] = []
-        self._worker: TransferWorker | None = None
+        self._folders: list[Path] = []
+        self._worker: InPlaceCompressWorker | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -77,41 +50,51 @@ class ConverterView(QWidget):
         layout.setContentsMargins(18, 14, 18, 16)
         layout.setSpacing(12)
 
-        title = QLabel("Conversor y compresor de archivos")
+        title = QLabel("Comprimir carpetas")
         title.setObjectName("SectionTitle")
         subtitle = QLabel(
-            "Arrastra fotos, vídeos o carpetas completas (por ejemplo, vídeos antiguos de tu Drive) "
-            "para convertirlos a un formato universal manteniendo la resolución original."
+            "Selecciona una o varias carpetas desde el explorador de archivos. "
+            "Sus fotos y vídeos se comprimirán y convertirán directamente dentro de las mismas carpetas, "
+            "manteniendo la resolución original."
         )
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         layout.addWidget(title)
         layout.addWidget(subtitle)
 
-        self.list_widget = _DropListWidget(self._add_paths)
-        layout.addWidget(self.list_widget, stretch=1)
-
+        # Botones de selección de carpetas
         btn_row = QHBoxLayout()
-        btn_add_files = QPushButton("Añadir archivos…")
-        btn_add_files.clicked.connect(self._browse_files)
-        btn_add_folder = QPushButton("Añadir carpeta…")
-        btn_add_folder.clicked.connect(self._browse_folder)
-        btn_clear = QPushButton("Vaciar lista")
-        btn_clear.clicked.connect(self._clear_list)
-        btn_row.addWidget(btn_add_files)
-        btn_row.addWidget(btn_add_folder)
-        btn_row.addWidget(btn_clear)
+        self.btn_add_folder = QPushButton("Añadir carpeta…")
+        self.btn_add_folder.setObjectName("PrimaryButton")
+        self.btn_add_folder.clicked.connect(self._browse_folder)
+
+        self.btn_remove = QPushButton("Quitar seleccionada")
+        self.btn_remove.setEnabled(False)
+        self.btn_remove.clicked.connect(self._remove_selected)
+
+        self.btn_clear = QPushButton("Vaciar lista")
+        self.btn_clear.setEnabled(False)
+        self.btn_clear.clicked.connect(self._clear_list)
+
+        btn_row.addWidget(self.btn_add_folder)
+        btn_row.addWidget(self.btn_remove)
+        btn_row.addWidget(self.btn_clear)
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
+        # Lista de carpetas elegidas
+        self.list_widget = QListWidget()
+        self.list_widget.itemSelectionChanged.connect(self._update_buttons)
+        layout.addWidget(self.list_widget, stretch=1)
+
+        # Opciones de compresión / formato
         opts_panel = QFrame()
         opts_panel.setObjectName("SubPanel")
-        o_layout = QVBoxLayout(opts_panel)
-        o_layout.setContentsMargins(14, 12, 14, 12)
-        o_layout.setSpacing(10)
+        form = QFormLayout(opts_panel)
+        form.setContentsMargins(14, 12, 14, 12)
+        form.setSpacing(10)
 
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("Formato fotos:"))
+        img_row = QHBoxLayout()
         self.cmb_img_fmt = QComboBox()
         for fmt, label in (
             (ImageOutputFormat.JPEG, "JPG optimizado"),
@@ -120,17 +103,19 @@ class ConverterView(QWidget):
             (ImageOutputFormat.ORIGINAL, "Sin recomprimir"),
         ):
             self.cmb_img_fmt.addItem(label, fmt.value)
-        row1.addWidget(self.cmb_img_fmt)
+        self._select_combo_data(self.cmb_img_fmt, self.config.image_format)
+        img_row.addWidget(self.cmb_img_fmt)
 
-        row1.addSpacing(12)
-        row1.addWidget(QLabel("Calidad JPG:"))
+        img_row.addSpacing(14)
+        img_row.addWidget(QLabel("Calidad JPG:"))
         self.spin_jpg_q = QSpinBox()
         self.spin_jpg_q.setRange(30, 100)
         self.spin_jpg_q.setValue(self.config.jpeg_quality)
-        row1.addWidget(self.spin_jpg_q)
+        img_row.addWidget(self.spin_jpg_q)
+        img_row.addStretch()
+        form.addRow("Fotos:", img_row)
 
-        row1.addSpacing(18)
-        row1.addWidget(QLabel("Formato vídeo:"))
+        vid_row = QHBoxLayout()
         self.cmb_vid_fmt = QComboBox()
         for fmt, label in (
             (VideoOutputFormat.MP4_H264, "MP4 universal (H.264 + AAC)"),
@@ -140,122 +125,134 @@ class ConverterView(QWidget):
             (VideoOutputFormat.ORIGINAL, "Sin recomprimir"),
         ):
             self.cmb_vid_fmt.addItem(label, fmt.value)
-        row1.addWidget(self.cmb_vid_fmt)
+        self._select_combo_data(self.cmb_vid_fmt, self.config.video_format)
+        vid_row.addWidget(self.cmb_vid_fmt)
 
-        row1.addSpacing(12)
+        vid_row.addSpacing(14)
         self.cmb_vid_preset = QComboBox()
         for preset in VideoQualityPreset:
             self.cmb_vid_preset.addItem(preset.label, preset.value)
-        self.cmb_vid_preset.setCurrentIndex(1)
-        row1.addWidget(self.cmb_vid_preset)
-        row1.addStretch()
-        o_layout.addLayout(row1)
-
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Carpeta salida:"))
-        self.edit_out = QLineEdit()
-        self.edit_out.setPlaceholderText("Elige una carpeta destino para los archivos convertidos")
-        btn_out = QPushButton("Elegir…")
-        btn_out.clicked.connect(self._browse_output)
-        row2.addWidget(self.edit_out, stretch=1)
-        row2.addWidget(btn_out)
-        o_layout.addLayout(row2)
-
-        self.chk_delete_origin = QCheckBox("Eliminar originales tras verificar la conversión")
-        self.chk_delete_origin.setChecked(False)
-        o_layout.addWidget(self.chk_delete_origin)
+        self._select_combo_data(self.cmb_vid_preset, self.config.video_preset)
+        vid_row.addWidget(self.cmb_vid_preset)
+        vid_row.addStretch()
+        form.addRow("Vídeos:", vid_row)
 
         layout.addWidget(opts_panel)
 
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setVisible(False)
-        layout.addWidget(self.progress)
+        # Panel de progreso (visible al comprimir)
+        self.progress_panel = QFrame()
+        self.progress_panel.setObjectName("SubPanel")
+        p_layout = QVBoxLayout(self.progress_panel)
+        p_layout.setContentsMargins(14, 10, 14, 10)
+        p_layout.setSpacing(6)
 
+        p_top = QHBoxLayout()
+        self.lbl_progress_file = QLabel("Preparando…")
+        self.lbl_progress_count = QLabel("0 / 0")
+        self.lbl_progress_count.setObjectName("MutedText")
+        p_top.addWidget(self.lbl_progress_file, stretch=1)
+        p_top.addWidget(self.lbl_progress_count)
+        p_layout.addLayout(p_top)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        p_layout.addWidget(self.progress_bar)
+
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumHeight(110)
+        p_layout.addWidget(self.log_box)
+        self.progress_panel.setVisible(False)
+        layout.addWidget(self.progress_panel)
+
+        # Barra inferior
         bottom = QHBoxLayout()
-        self.lbl_status = QLabel("Sin elementos en la lista.")
+        self.lbl_status = QLabel("No hay carpetas seleccionadas.")
         self.lbl_status.setObjectName("MutedText")
         bottom.addWidget(self.lbl_status, stretch=1)
 
-        self.btn_convert = QPushButton("Convertir ahora")
-        self.btn_convert.setObjectName("PrimaryButton")
-        self.btn_convert.setEnabled(False)
-        self.btn_convert.clicked.connect(self._start_convert)
-        bottom.addWidget(self.btn_convert)
+        self.btn_cancel = QPushButton("Cancelar")
+        self.btn_cancel.setObjectName("DangerButton")
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self._cancel_compress)
+        bottom.addWidget(self.btn_cancel)
+
+        self.btn_compress = QPushButton("Comprimir carpetas")
+        self.btn_compress.setObjectName("PrimaryButton")
+        self.btn_compress.setEnabled(False)
+        self.btn_compress.clicked.connect(self._start_compress)
+        bottom.addWidget(self.btn_compress)
+
         layout.addLayout(bottom)
 
-    def _add_paths(self, paths: list[Path]) -> None:
-        existing = set(self._paths)
-        for p in paths:
-            if p not in existing and p.exists():
-                self._paths.append(p)
-                self.list_widget.addItem(str(p))
-                existing.add(p)
-        self._update_status()
-
-    def _browse_files(self) -> None:
-        files, _ = QFileDialog.getOpenFileNames(
-            self,
-            "Seleccionar fotos o vídeos",
-            str(Path.home()),
-            "Medios (*.jpg *.jpeg *.png *.webp *.mp4 *.mov *.avi *.mts *.mkv *.webm);;Todos (*.*)",
-        )
-        if files:
-            self._add_paths([Path(f) for f in files])
+    def _select_combo_data(self, combo: QComboBox, value: str) -> None:
+        idx = combo.findData(value)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
 
     def _browse_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta", str(Path.home()))
-        if folder:
-            self._add_paths([Path(folder)])
-
-    def _browse_output(self) -> None:
-        folder = QFileDialog.getExistingDirectory(
-            self, "Seleccionar carpeta de salida", self.edit_out.text() or str(Path.home())
+        start_dir = str(self._folders[-1].parent) if self._folders else (
+            self.config.destination_root if Path(self.config.destination_root).exists() else str(Path.home())
         )
-        if folder:
-            self.edit_out.setText(folder)
+        folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta para comprimir", start_dir)
+        if not folder:
+            return
+        self.add_folder(Path(folder))
+
+    def add_folder(self, folder: Path) -> None:
+        if not folder.is_dir():
+            return
+        resolved = folder.resolve()
+        if any(f.resolve() == resolved for f in self._folders):
+            return
+
+        scan = scan_media_source(folder, ffprobe_path=self.config.ffprobe_path, recursive=True)
+        info = f"{folder}  —  {scan.image_count} fotos, {scan.video_count} vídeos ({format_bytes(scan.total_size_bytes)})"
+        self._folders.append(folder)
+        self.list_widget.addItem(QListWidgetItem(info))
+        self._update_buttons()
+
+    def _remove_selected(self) -> None:
+        row = self.list_widget.currentRow()
+        if row >= 0:
+            self.list_widget.takeItem(row)
+            del self._folders[row]
+            self._update_buttons()
 
     def _clear_list(self) -> None:
-        self._paths.clear()
+        self._folders.clear()
         self.list_widget.clear()
-        self._update_status()
+        self._update_buttons()
 
-    def _update_status(self) -> None:
-        n = len(self._paths)
-        self.btn_convert.setEnabled(n > 0)
-        self.lbl_status.setText(f"{n} elemento(s) en cola." if n else "Sin elementos en la lista.")
+    def _update_buttons(self) -> None:
+        has_items = len(self._folders) > 0
+        running = self._worker is not None and self._worker.isRunning()
+        self.btn_compress.setEnabled(has_items and not running)
+        self.btn_clear.setEnabled(has_items and not running)
+        self.btn_remove.setEnabled(self.list_widget.currentRow() >= 0 and not running)
+        self.btn_add_folder.setEnabled(not running)
 
-    def _start_convert(self) -> None:
-        out_text = self.edit_out.text().strip()
-        if not out_text:
-            QMessageBox.warning(self, "Falta carpeta de salida", "Elige una carpeta de salida.")
-            return
-        out_dir = Path(out_text)
+        if has_items:
+            self.lbl_status.setText(f"{len(self._folders)} carpeta(s) seleccionada(s).")
+        else:
+            self.lbl_status.setText("No hay carpetas seleccionadas.")
 
-        all_media = []
-        for p in self._paths:
-            if p.is_dir():
-                all_media.extend(scan_media_source(p, ffprobe_path=self.config.ffprobe_path).media_files)
-            elif p.is_file():
-                all_media.extend(
-                    scan_media_source(p.parent, ffprobe_path=self.config.ffprobe_path, recursive=False).media_files
-                )
-                all_media = [m for m in all_media if m.path in self._paths or m.path.parent.is_dir()]
-
-        # Deduplicar por ruta
-        seen = set()
-        unique_media = []
-        for m in all_media:
-            if m.path not in seen:
-                seen.add(m.path)
-                unique_media.append(m)
-
-        if not unique_media:
-            QMessageBox.information(self, "Sin medios", "No se encontraron fotos o vídeos compatibles.")
+    def _start_compress(self) -> None:
+        if not self._folders:
             return
 
-        group = EventGroup(group_id="convert", dates=[], files=unique_media, name="")
-        plan = [PlannedFolder(group=group, folder_name=out_dir.name, target_dir=out_dir, already_exists=out_dir.exists())]
+        reply = QMessageBox.question(
+            self,
+            "Confirmar compresión en las mismas carpetas",
+            f"Se comprimirán y convertirán los archivos dentro de {len(self._folders)} carpeta(s), "
+            "reemplazando cada original solo tras verificar la nueva versión.\n\n"
+            "¿Quieres continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
 
         settings = CompressionSettings(
             image_format=ImageOutputFormat(self.cmb_img_fmt.currentData()),
@@ -267,36 +264,58 @@ class ConverterView(QWidget):
             ffprobe_path=self.config.ffprobe_path,
         )
 
-        self.progress.setVisible(True)
-        self.progress.setValue(0)
-        self.btn_convert.setEnabled(False)
+        self.progress_panel.setVisible(True)
+        self.log_box.clear()
+        self.progress_bar.setValue(0)
+        self.btn_cancel.setVisible(True)
+        self.btn_cancel.setEnabled(True)
 
-        self._worker = TransferWorker(
-            plan,
+        self._worker = InPlaceCompressWorker(
+            self._folders,
             settings,
-            clear_source=self.chk_delete_origin.isChecked(),
-            skip_existing=False,
+            ffprobe_path=self.config.ffprobe_path,
             parent=self,
         )
-        self._worker.progress_changed.connect(
-            lambda idx, total, name, frac: self._on_progress(idx, total, name, frac)
-        )
-        self._worker.finished_transfer.connect(self._on_finished)
+        self._worker.progress_changed.connect(self._on_progress)
+        self._worker.log_message.connect(self.log_box.appendPlainText)
+        self._worker.finished_compress.connect(self._on_finished)
+        self._update_buttons()
         self._worker.start()
 
+    def _cancel_compress(self) -> None:
+        if self._worker and self._worker.isRunning():
+            self.btn_cancel.setEnabled(False)
+            self._worker.cancel()
+
     def _on_progress(self, idx: int, total: int, name: str, frac: float) -> None:
-        self.lbl_status.setText(f"Convirtiendo ({idx}/{total}): {name}")
-        self.progress.setValue(int((((idx - 1) + frac) / max(1, total)) * 1000))
+        self.lbl_progress_file.setText(f"Comprimiendo: {name}")
+        self.lbl_progress_count.setText(f"{idx} / {total}")
+        self.progress_bar.setValue(int((((idx - 1) + frac) / max(1, total)) * 1000))
 
     def _on_finished(self, summary: TransferSummary) -> None:
-        self.progress.setValue(1000)
-        self.btn_convert.setEnabled(True)
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.setEnabled(True)
+        self._update_buttons()
+
+        if summary.cancelled:
+            self.lbl_progress_file.setText("Compresión cancelada.")
+            QMessageBox.information(self, "Cancelado", "Compresión cancelada.")
+            return
+
+        self.progress_bar.setValue(1000)
         saved = format_bytes(max(0, summary.saved_bytes))
-        self.lbl_status.setText(
+        self.lbl_progress_file.setText(
             f"Hecho: {summary.processed_count} archivo(s) · Ahorrado {saved} ({summary.saved_percent:.1f}%)"
+        )
+        self.lbl_status.setText(
+            f"Completado: {summary.processed_count} comprimidos · {summary.error_count} errores · Ahorrado {saved}"
         )
         QMessageBox.information(
             self,
-            "Conversión completada",
-            f"Convertidos: {summary.processed_count}\nErrores: {summary.error_count}\nEspacio ahorrado: {saved}",
+            "Compresión completada",
+            f"Archivos comprimidos: {summary.processed_count}\n"
+            f"Errores: {summary.error_count}\n\n"
+            f"Peso original: {format_bytes(summary.total_original_bytes)}\n"
+            f"Peso final: {format_bytes(summary.total_output_bytes)}\n"
+            f"Espacio ahorrado: {saved} ({summary.saved_percent:.1f}%)",
         )
