@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
 
 from rollsync.models import MediaFile, MediaType, ScanResult
-from rollsync.utils import find_media_binary
+from rollsync.utils import default_worker_counts, find_media_binary, read_mp4_mvhd_info
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mts", ".m4v", ".mkv", ".webm", ".3gp"}
@@ -102,7 +103,12 @@ def extract_image_capture_date(path: Path) -> tuple[datetime, str]:
 
 
 def extract_video_capture_date(path: Path, ffprobe_path: str = "") -> tuple[datetime, str]:
-    """Obtiene la fecha real de un vídeo (ffprobe creation_time -> mtime)."""
+    """Obtiene la fecha real de un vídeo (mvhd rápido -> ffprobe -> mtime)."""
+    if path.suffix.lower() in {".mp4", ".m4v", ".mov"}:
+        mvhd_dt, _ = read_mp4_mvhd_info(path)
+        if mvhd_dt is not None:
+            return mvhd_dt, "mvhd"
+
     ffprobe = find_media_binary("ffprobe", ffprobe_path)
     if ffprobe:
         try:
@@ -161,6 +167,7 @@ def scan_media_source(
 
     scan_roots = _iter_scan_roots(root)
     seen: set[Path] = set()
+    candidates: list[tuple[Path, MediaType, str]] = []
 
     for scan_dir in scan_roots:
         if recursive:
@@ -189,33 +196,48 @@ def scan_media_source(
                     continue
 
                 if ext in IMAGE_EXTENSIONS:
-                    media_type = MediaType.IMAGE
+                    candidates.append((fpath, MediaType.IMAGE, ext))
                 elif ext in VIDEO_EXTENSIONS:
-                    media_type = MediaType.VIDEO
-                else:
-                    continue
+                    candidates.append((fpath, MediaType.VIDEO, ext))
 
-                try:
-                    size_bytes = fpath.stat().st_size
-                except OSError as exc:
-                    result.errors.append(f"Error leyendo {fpath.name}: {exc}")
-                    continue
+    def _inspect_candidate(item: tuple[Path, MediaType, str]) -> tuple[MediaFile | None, str | None]:
+        fpath, media_type, ext = item
+        try:
+            size_bytes = fpath.stat().st_size
+        except OSError as exc:
+            return None, f"Error leyendo {fpath.name}: {exc}"
 
-                if media_type == MediaType.IMAGE:
-                    captured_at, source = extract_image_capture_date(fpath)
-                else:
-                    captured_at, source = extract_video_capture_date(fpath, ffprobe_path=ffprobe_path)
+        if media_type == MediaType.IMAGE:
+            captured_at, source = extract_image_capture_date(fpath)
+        else:
+            captured_at, source = extract_video_capture_date(fpath, ffprobe_path=ffprobe_path)
 
-                result.media_files.append(
-                    MediaFile(
-                        path=fpath,
-                        media_type=media_type,
-                        size_bytes=size_bytes,
-                        captured_at=captured_at,
-                        extension=ext,
-                        date_source=source,
-                    )
-                )
+        return (
+            MediaFile(
+                path=fpath,
+                media_type=media_type,
+                size_bytes=size_bytes,
+                captured_at=captured_at,
+                extension=ext,
+                date_source=source,
+            ),
+            None,
+        )
+
+    if len(candidates) > 1:
+        max_workers, _ = default_worker_counts()
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for media_file, err in pool.map(_inspect_candidate, candidates):
+                if err:
+                    result.errors.append(err)
+                elif media_file is not None:
+                    result.media_files.append(media_file)
+    elif len(candidates) == 1:
+        media_file, err = _inspect_candidate(candidates[0])
+        if err:
+            result.errors.append(err)
+        elif media_file is not None:
+            result.media_files.append(media_file)
 
     result.media_files.sort(key=lambda m: (m.captured_at, m.name.lower()))
     result.thm_files.sort()
