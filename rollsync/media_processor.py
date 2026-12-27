@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from rollsync.models import (
     MediaType,
     VideoOutputFormat,
 )
-from rollsync.utils import find_media_binary, preserve_file_timestamp
+from rollsync.utils import find_media_binary, preserve_file_timestamp, read_mp4_mvhd_info
 
 _DURATION_RE = re.compile(r"out_time_us=(\d+)")
 
@@ -42,7 +44,48 @@ def get_target_filename(media: MediaFile, settings: CompressionSettings) -> str:
     return f"{media.path.stem}{ext}"
 
 
+def _make_local_staging_path(suffix: str) -> Path:
+    """Crea una ruta temporal única en el SSD local (%TEMP%) para evitar escrituras lentas en Drive."""
+    stage_dir = Path(tempfile.gettempdir()) / "rollsync_stage"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    clean_suffix = suffix if suffix.startswith(".") else f".{suffix}" if suffix else ".tmp"
+    return stage_dir / f"{uuid.uuid4().hex}{clean_suffix}"
+
+
+def _commit_staged_file(staged: Path, destination: Path) -> None:
+    """Mueve el archivo temporal local a su destino final de forma atómica y rápida.
+
+    - Misma unidad: `os.replace` instantáneo.
+    - Otra unidad (ej. SSD C:\\ -> Google Drive G:\\): una sola escritura secuencial
+      a un temporal en destino y renombrado atómico final.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    same_drive = staged.drive.casefold() == destination.drive.casefold()
+    if same_drive:
+        try:
+            os.replace(staged, destination)
+            return
+        except OSError:
+            pass
+
+    dest_tmp = destination.with_name(f"{destination.name}.{uuid.uuid4().hex[:8]}.rollsync_tmp")
+    try:
+        shutil.copyfile(staged, dest_tmp)
+        os.replace(dest_tmp, destination)
+    except Exception:
+        dest_tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def _probe_video_duration_us(path: Path, ffprobe_path: str = "") -> int:
+    """Obtiene la duración del vídeo en microsegundos (mvhd rápido -> ffprobe)."""
+    if path.suffix.lower() in {".mp4", ".m4v", ".mov"}:
+        _, duration_us = read_mp4_mvhd_info(path)
+        if duration_us > 0:
+            return duration_us
+
     ffprobe = find_media_binary("ffprobe", ffprobe_path)
     if not ffprobe:
         return 0
@@ -77,21 +120,21 @@ def process_image(
 ) -> tuple[int, int]:
     """Optimiza o convierte una imagen manteniendo su resolución original.
 
+    Escribe primero en staging local (%TEMP%) y mueve el resultado en bloque al destino.
     Devuelve (original_bytes, output_bytes).
     """
     original_bytes = source.stat().st_size
     destination.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = destination.with_name(f"{destination.name}.rollsync_tmp")
+    staged_path = _make_local_staging_path(destination.suffix or ".jpg")
 
     try:
         if settings.image_format == ImageOutputFormat.ORIGINAL:
-            shutil.copy2(source, tmp_path)
-            os.replace(tmp_path, destination)
+            shutil.copy2(source, staged_path)
+            _commit_staged_file(staged_path, destination)
             return original_bytes, destination.stat().st_size
 
         with Image.open(source) as img:
             exif_bytes = img.info.get("exif")
-            # Respetar orientación EXIF solo al recomprimir
             oriented = ImageOps.exif_transpose(img)
             out_fmt = settings.image_format
 
@@ -107,7 +150,7 @@ def process_image(
                 }
                 if exif_bytes:
                     save_kwargs["exif"] = exif_bytes
-                oriented.save(tmp_path, **save_kwargs)
+                oriented.save(staged_path, **save_kwargs)
 
             elif out_fmt == ImageOutputFormat.WEBP:
                 if oriented.mode not in ("RGB", "RGBA"):
@@ -119,25 +162,21 @@ def process_image(
                 }
                 if exif_bytes:
                     save_kwargs["exif"] = exif_bytes
-                oriented.save(tmp_path, **save_kwargs)
+                oriented.save(staged_path, **save_kwargs)
 
             elif out_fmt == ImageOutputFormat.PNG:
-                oriented.save(tmp_path, format="PNG", optimize=True)
+                oriented.save(staged_path, format="PNG", optimize=True)
 
             else:
-                shutil.copy2(source, tmp_path)
+                shutil.copy2(source, staged_path)
 
-        os.replace(tmp_path, destination)
+        _commit_staged_file(staged_path, destination)
         if captured_at is not None:
             preserve_file_timestamp(destination, captured_at, source=source)
         return original_bytes, destination.stat().st_size
 
     except Exception:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+        staged_path.unlink(missing_ok=True)
         raise
 
 
@@ -146,6 +185,8 @@ def build_ffmpeg_command(
     source: Path,
     tmp_output: Path,
     settings: CompressionSettings,
+    *,
+    video_threads: int | None = None,
 ) -> list[str]:
     """Construye el comando ffmpeg manteniendo la resolución original."""
     fmt = settings.video_format
@@ -162,6 +203,8 @@ def build_ffmpeg_command(
         "-i", str(source),
         "-map_metadata", "0",
     ]
+    if video_threads and video_threads > 0:
+        cmd += ["-threads", str(video_threads)]
 
     if fmt in (VideoOutputFormat.MP4_H264, VideoOutputFormat.MOV_H264):
         cmd += [
@@ -170,7 +213,7 @@ def build_ffmpeg_command(
             "-level", "4.1",
             "-pix_fmt", "yuv420p",
             "-crf", crf,
-            "-preset", "medium",
+            "-preset", "fast",
             "-movflags", "+faststart",
             "-c:a", "aac",
             "-b:a", audio_br,
@@ -181,7 +224,7 @@ def build_ffmpeg_command(
             "-c:v", "libx264",
             "-pix_fmt", "yuv420p",
             "-crf", crf,
-            "-preset", "medium",
+            "-preset", "fast",
             "-c:a", "aac",
             "-b:a", audio_br,
             "-ar", "44100",
@@ -209,26 +252,27 @@ def process_video(
     captured_at=None,
     progress_cb: Callable[[float], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    video_threads: int | None = None,
 ) -> tuple[int, int]:
     """Transcodifica un vídeo a formato universal manteniendo resolución original.
 
+    Codifica en staging local (%TEMP%) para máxima velocidad y luego mueve en bloque a destino.
     Devuelve (original_bytes, output_bytes).
     """
     original_bytes = source.stat().st_size
     destination.parent.mkdir(parents=True, exist_ok=True)
     ext = destination.suffix or ".mp4"
-    tmp_path = destination.with_name(f"{destination.stem}.rollsync_tmp{ext}")
+    staged_path = _make_local_staging_path(ext)
 
     if settings.video_format == VideoOutputFormat.ORIGINAL:
         try:
-            shutil.copy2(source, tmp_path)
-            os.replace(tmp_path, destination)
+            shutil.copy2(source, staged_path)
+            _commit_staged_file(staged_path, destination)
             if progress_cb:
                 progress_cb(1.0)
             return original_bytes, destination.stat().st_size
         except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
+            staged_path.unlink(missing_ok=True)
             raise
 
     ffmpeg_bin = find_media_binary("ffmpeg", settings.ffmpeg_path)
@@ -236,7 +280,9 @@ def process_video(
         raise RuntimeError("No se encontró ffmpeg. Instálalo o indica su ruta en Ajustes.")
 
     duration_us = _probe_video_duration_us(source, settings.ffprobe_path)
-    cmd = build_ffmpeg_command(ffmpeg_bin, source, tmp_path, settings)
+    cmd = build_ffmpeg_command(
+        ffmpeg_bin, source, staged_path, settings, video_threads=video_threads
+    )
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
     proc = subprocess.Popen(
@@ -260,17 +306,17 @@ def process_video(
                     match = _DURATION_RE.search(line)
                     if match:
                         out_us = int(match.group(1))
-                        progress_cb(max(0.0, min(0.99, out_us / duration_us)))
+                        progress_cb(max(0.0, min(0.95, out_us / duration_us)))
 
         stderr_output = proc.stderr.read() if proc.stderr else ""
         return_code = proc.wait()
         if return_code != 0:
             raise RuntimeError(f"ffmpeg falló (código {return_code}): {stderr_output.strip()}")
 
-        if not tmp_path.exists() or tmp_path.stat().st_size <= 0:
+        if not staged_path.exists() or staged_path.stat().st_size <= 0:
             raise RuntimeError("El vídeo convertido resultó vacío.")
 
-        os.replace(tmp_path, destination)
+        _commit_staged_file(staged_path, destination)
         if captured_at is not None:
             preserve_file_timestamp(destination, captured_at, source=source)
         if progress_cb:
@@ -284,11 +330,7 @@ def process_video(
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+        staged_path.unlink(missing_ok=True)
         raise
 
 
