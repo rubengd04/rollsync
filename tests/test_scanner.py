@@ -74,3 +74,28 @@ def test_scan_media_source_separates_thm_and_skips_avf_info(tmp_path: Path):
     assert res.video_count == 1
     assert len(res.thm_files) == 2
     assert all(f.media_type in (MediaType.IMAGE, MediaType.VIDEO) for f in res.media_files)
+
+
+def test_read_mp4_mvhd_info_without_ffprobe(tmp_path: Path):
+    import struct
+    from rollsync.utils import read_mp4_mvhd_info
+
+    # Construir un MP4 mínimo válido con ftyp + mdat + moov/mvhd (version 0)
+    # Fecha objetivo: 2026-10-31 21:39:08 -> segundos desde 1904-01-01
+    target_dt = datetime(2026, 10, 31, 21, 39, 8)
+    secs = int((target_dt - datetime(1904, 1, 1)).total_seconds())
+    timescale = 1000
+    duration = 2500  # 2.5 segundos
+
+    mvhd_payload = struct.pack(">I", 0) + struct.pack(">IIII", secs, secs, timescale, duration) + b"\x00" * 16
+    mvhd_box = struct.pack(">I4s", 8 + len(mvhd_payload), b"mvhd") + mvhd_payload
+    moov_box = struct.pack(">I4s", 8 + len(mvhd_box), b"moov") + mvhd_box
+    ftyp_box = struct.pack(">I4s", 16, b"ftyp") + b"isom\x00\x00\x00\x00"
+    mdat_box = struct.pack(">I4s", 1008, b"mdat") + (b"\x00" * 1000)
+
+    mp4_path = tmp_path / "sony_fast.MP4"
+    mp4_path.write_bytes(ftyp_box + mdat_box + moov_box)
+
+    parsed_dt, dur_us = read_mp4_mvhd_info(mp4_path)
+    assert parsed_dt == target_dt
+    assert dur_us == 2_500_000

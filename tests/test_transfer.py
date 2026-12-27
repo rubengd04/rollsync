@@ -209,3 +209,32 @@ def test_compress_folders_in_place_replaces_and_handles_format_change(tmp_path: 
     assert summary_webp.error_count == 0
     assert not img_b.exists()
     assert (folder_b / "DSC00002.webp").exists()
+
+
+def test_parallel_transfer_processes_batch_safely(tmp_path: Path):
+    sd_root = tmp_path / "SD"
+    dest_root = tmp_path / "Drive"
+    sd_root.mkdir()
+
+    media_files = []
+    for i in range(12):
+        p = sd_root / f"DSC0{i:04d}.JPG"
+        Image.effect_noise((400, 300), 30).convert("RGB").save(p, format="JPEG", quality=95)
+        media_files.append(
+            MediaFile(
+                path=p,
+                media_type=MediaType.IMAGE,
+                size_bytes=p.stat().st_size,
+                captured_at=datetime(2026, 12, 26, 20, i),
+                extension=".jpg",
+            )
+        )
+
+    plan = build_transfer_plan(group_media_by_day(media_files), dest_root)
+    summary = execute_transfer_plan(plan, CompressionSettings(), clear_source=True, max_workers=4)
+
+    assert summary.processed_count == 12
+    assert summary.error_count == 0
+    assert summary.cleaned_source_files == 12
+    out_dir = dest_root / "2026" / "12-26"
+    assert len(list(out_dir.glob("*.JPG"))) == 12
