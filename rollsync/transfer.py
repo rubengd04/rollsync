@@ -1,8 +1,11 @@
-"""Pipeline de transferencia verificada y vaciado seguro de la tarjeta SD."""
+"""Pipeline de transferencia verificada, compresión paralela y vaciado seguro de la SD."""
 
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from rollsync.media_processor import get_target_filename, process_image, process_video
@@ -17,19 +20,24 @@ from rollsync.models import (
     TransferSummary,
 )
 from rollsync.scanner import scan_media_source
+from rollsync.utils import default_worker_counts
 
 
-def resolve_collision_path(target_dir: Path, filename: str) -> Path:
-    """Devuelve una ruta sin sobrescribir un archivo existente."""
+def resolve_collision_path(
+    target_dir: Path,
+    filename: str,
+    reserved: set[Path] | None = None,
+) -> Path:
+    """Devuelve una ruta sin sobrescribir un archivo existente ni colisionar entre hilos."""
     candidate = target_dir / filename
-    if not candidate.exists():
+    if not candidate.exists() and (reserved is None or candidate not in reserved):
         return candidate
     stem = candidate.stem
     suffix = candidate.suffix
     counter = 1
     while True:
         alt = target_dir / f"{stem}_{counter}{suffix}"
-        if not alt.exists():
+        if not alt.exists() and (reserved is None or alt not in reserved):
             return alt
         counter += 1
 
@@ -52,34 +60,35 @@ def execute_transfer_plan(
     file_progress_cb: Callable[[int, int, str, float], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    max_workers: int | None = None,
 ) -> TransferSummary:
-    """Ejecuta el plan de transferencia verificando antes de limpiar la SD.
+    """Ejecuta el plan de transferencia en paralelo verificando antes de limpiar la SD.
 
-    Solo borra archivos origen si la transferencia termina sin errores y sin cancelación.
-    Nunca toca carpetas de sistema ni `AVF_INFO`.
+    - Fotos en paralelo (hasta `image_workers` hilos).
+    - Vídeos en paralelo controlado (hasta `video_workers` FFmpeg simultáneos).
+    - Solo borra archivos origen si la transferencia termina sin errores y sin cancelación.
+    - Nunca toca carpetas de sistema ni `AVF_INFO`.
     """
     summary = TransferSummary()
     all_items = [(pf, mf) for pf in plan for mf in pf.group.files]
     total_files = len(all_items)
-    processed_sources: list[Path] = []
+    if total_files == 0:
+        return summary
+
+    if cancel_check and cancel_check():
+        summary.cancelled = True
+        if log_cb:
+            log_cb("Transferencia cancelada por el usuario.")
+        return summary
+
+    # Preparar directorios y caché de nombres existentes antes de lanzar hilos
     created_dirs_set: set[Path] = set()
     existing_stems_cache: dict[Path, set[str]] = {}
-
-    for idx, (pf, mf) in enumerate(all_items, start=1):
-        if cancel_check and cancel_check():
-            summary.cancelled = True
-            if log_cb:
-                log_cb("Transferencia cancelada por el usuario.")
-            break
-
+    for pf in plan:
         pf.target_dir.mkdir(parents=True, exist_ok=True)
         if pf.target_dir not in created_dirs_set:
             created_dirs_set.add(pf.target_dir)
             summary.created_folders.append(pf.target_dir)
-
-        out_name = get_target_filename(mf, settings)
-        dest_path = pf.target_dir / out_name
-
         if pf.target_dir not in existing_stems_cache:
             try:
                 existing_stems_cache[pf.target_dir] = {
@@ -88,31 +97,54 @@ def execute_transfer_plan(
             except OSError:
                 existing_stems_cache[pf.target_dir] = set()
 
-        already_in_dest = dest_path.exists() or (
-            skip_existing and mf.path.stem.casefold() in existing_stems_cache[pf.target_dir]
-        )
+    image_workers, video_workers = default_worker_counts()
+    pool_size = max(1, max_workers if max_workers is not None else image_workers)
+    video_sem = threading.Semaphore(max(1, video_workers))
+    video_threads = max(2, (os.cpu_count() or 4) // max(1, video_workers))
 
-        if already_in_dest:
-            if skip_existing:
-                summary.outcomes.append(
-                    FileTransferOutcome(
-                        source=mf.path,
-                        destination=dest_path,
-                        original_bytes=mf.size_bytes,
-                        output_bytes=0,
-                        status="skipped",
-                        message="Ya existe en destino",
+    lock = threading.Lock()
+    reserved_paths: set[Path] = set()
+    processed_sources: list[Path] = []
+    completed = 0
+
+    def _run_one(pf: PlannedFolder, mf: MediaFile) -> None:
+        nonlocal completed
+        if cancel_check and cancel_check():
+            with lock:
+                summary.cancelled = True
+            return
+
+        out_name = get_target_filename(mf, settings)
+        with lock:
+            dest_path = pf.target_dir / out_name
+            stems = existing_stems_cache[pf.target_dir]
+            already_in_dest = (
+                dest_path.exists()
+                or dest_path in reserved_paths
+                or (skip_existing and mf.path.stem.casefold() in stems)
+            )
+            if already_in_dest:
+                if skip_existing:
+                    completed += 1
+                    cur = completed
+                    summary.outcomes.append(
+                        FileTransferOutcome(
+                            source=mf.path,
+                            destination=dest_path,
+                            original_bytes=mf.size_bytes,
+                            output_bytes=0,
+                            status="skipped",
+                            message="Ya existe en destino",
+                        )
                     )
-                )
-                if log_cb:
-                    log_cb(f"Omitido (ya existe): {pf.folder_name}/{out_name}")
-                if file_progress_cb:
-                    file_progress_cb(idx, total_files, mf.name, 1.0)
-                continue
-            dest_path = resolve_collision_path(pf.target_dir, out_name)
-
-        if file_progress_cb:
-            file_progress_cb(idx, total_files, mf.name, 0.0)
+                    if log_cb:
+                        log_cb(f"Omitido (ya existe): {pf.folder_name}/{out_name}")
+                    if file_progress_cb:
+                        file_progress_cb(cur, total_files, mf.name, 1.0)
+                    return
+                dest_path = resolve_collision_path(pf.target_dir, out_name, reserved=reserved_paths)
+            reserved_paths.add(dest_path)
+            stems.add(dest_path.stem.casefold())
 
         try:
             if mf.media_type == MediaType.IMAGE:
@@ -123,59 +155,76 @@ def execute_transfer_plan(
                     captured_at=mf.captured_at,
                 )
             else:
-                def _on_vid_progress(fraction: float, _i=idx, _n=mf.name) -> None:
-                    if file_progress_cb:
-                        file_progress_cb(_i, total_files, _n, fraction)
-
-                orig_b, out_b = process_video(
-                    mf.path,
-                    dest_path,
-                    settings,
-                    captured_at=mf.captured_at,
-                    progress_cb=_on_vid_progress,
-                    cancel_check=cancel_check,
-                )
+                with video_sem:
+                    if cancel_check and cancel_check():
+                        raise InterruptedError("Procesamiento cancelado por el usuario.")
+                    orig_b, out_b = process_video(
+                        mf.path,
+                        dest_path,
+                        settings,
+                        captured_at=mf.captured_at,
+                        cancel_check=cancel_check,
+                        video_threads=video_threads,
+                    )
 
             if not _verify_output(dest_path):
                 raise RuntimeError("El archivo de salida no pasó la verificación de tamaño.")
 
-            summary.outcomes.append(
-                FileTransferOutcome(
-                    source=mf.path,
-                    destination=dest_path,
-                    original_bytes=orig_b,
-                    output_bytes=out_b,
-                    status="ok",
+            with lock:
+                completed += 1
+                cur = completed
+                summary.outcomes.append(
+                    FileTransferOutcome(
+                        source=mf.path,
+                        destination=dest_path,
+                        original_bytes=orig_b,
+                        output_bytes=out_b,
+                        status="ok",
+                    )
                 )
-            )
-            processed_sources.append(mf.path)
-            existing_stems_cache[pf.target_dir].add(dest_path.stem.casefold())
-            if log_cb:
-                ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
-                log_cb(f"OK: {mf.name} -> {pf.folder_name}/{dest_path.name} ({ratio:+.0f}%)")
-            if file_progress_cb:
-                file_progress_cb(idx, total_files, mf.name, 1.0)
+                processed_sources.append(mf.path)
+                if log_cb:
+                    ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
+                    log_cb(f"OK: {mf.name} -> {pf.folder_name}/{dest_path.name} ({ratio:+.0f}%)")
+                if file_progress_cb:
+                    file_progress_cb(cur, total_files, mf.name, 1.0)
 
         except InterruptedError:
-            summary.cancelled = True
-            if log_cb:
-                log_cb(f"Cancelado durante {mf.name}")
-            break
+            with lock:
+                summary.cancelled = True
+                if log_cb:
+                    log_cb(f"Cancelado durante {mf.name}")
         except Exception as exc:
             err_msg = f"Error con {mf.name}: {exc}"
-            summary.errors.append(err_msg)
-            summary.outcomes.append(
-                FileTransferOutcome(
-                    source=mf.path,
-                    destination=None,
-                    original_bytes=mf.size_bytes,
-                    output_bytes=0,
-                    status="error",
-                    message=str(exc),
+            with lock:
+                completed += 1
+                cur = completed
+                summary.errors.append(err_msg)
+                summary.outcomes.append(
+                    FileTransferOutcome(
+                        source=mf.path,
+                        destination=None,
+                        original_bytes=mf.size_bytes,
+                        output_bytes=0,
+                        status="error",
+                        message=str(exc),
+                    )
                 )
-            )
-            if log_cb:
-                log_cb(err_msg)
+                if log_cb:
+                    log_cb(err_msg)
+                if file_progress_cb:
+                    file_progress_cb(cur, total_files, mf.name, 1.0)
+
+    if pool_size == 1 or total_files == 1:
+        for pf, mf in all_items:
+            _run_one(pf, mf)
+            if summary.cancelled:
+                break
+    else:
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
+            futures = [pool.submit(_run_one, pf, mf) for pf, mf in all_items]
+            for fut in as_completed(futures):
+                fut.result()
 
     # Vaciado seguro: solo si no hubo cancelación ni errores
     if clear_source and not summary.cancelled and summary.error_count == 0:
@@ -210,13 +259,7 @@ def delete_backed_up_from_source(
     thm_files: list[Path] | None = None,
     clean_all_thm: bool = False,
 ) -> CleanupResult:
-    """Elimina de la SD únicamente los archivos ya verificados en su carpeta de Drive.
-
-    Antes de borrar cada archivo origen, vuelve a comprobar en disco que existe
-    un archivo con el mismo nombre base (`stem`) y tamaño > 0 en la carpeta de
-    destino asociada (`group.matched_folder.existing.path`). Nunca borra archivos
-    sin copia verificada ni carpetas de sistema como `AVF_INFO`.
-    """
+    """Elimina de la SD únicamente los archivos ya verificados en su carpeta de Drive."""
     result = CleanupResult()
     deleted_stems: set[str] = set()
 
@@ -278,13 +321,9 @@ def compress_folders_in_place(
     file_progress_cb: Callable[[int, int, str, float], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    max_workers: int | None = None,
 ) -> TransferSummary:
-    """Comprime y convierte los archivos multimedia directamente dentro de sus mismas carpetas.
-
-    Cada archivo se escribe primero en un temporal y se sustituye atómicamente solo
-    si la conversión termina bien. Si cambia la extensión (ej. .AVI -> .mp4 o .JPG -> .webp),
-    se elimina el archivo original tras verificar la nueva salida.
-    """
+    """Comprime y convierte en paralelo directamente dentro de las mismas carpetas."""
     summary = TransferSummary()
     all_files: list[MediaFile] = []
     seen_paths: set[Path] = set()
@@ -308,21 +347,30 @@ def compress_folders_in_place(
             log_cb("No se encontraron fotos ni vídeos compatibles en las carpetas seleccionadas.")
         return summary
 
-    for idx, mf in enumerate(all_files, start=1):
+    if cancel_check and cancel_check():
+        summary.cancelled = True
+        return summary
+
+    image_workers, video_workers = default_worker_counts()
+    pool_size = max(1, max_workers if max_workers is not None else image_workers)
+    video_sem = threading.Semaphore(max(1, video_workers))
+    video_threads = max(2, (os.cpu_count() or 4) // max(1, video_workers))
+
+    lock = threading.Lock()
+    completed = 0
+
+    def _compress_one(mf: MediaFile) -> None:
+        nonlocal completed
         if cancel_check and cancel_check():
-            summary.cancelled = True
-            if log_cb:
-                log_cb("Compresión cancelada por el usuario.")
-            break
+            with lock:
+                summary.cancelled = True
+            return
 
         out_name = get_target_filename(mf, settings)
         dest_path = mf.path.parent / out_name
         same_target = dest_path.resolve() == mf.path.resolve() or (
             dest_path.name.casefold() == mf.path.name.casefold()
         )
-
-        if file_progress_cb:
-            file_progress_cb(idx, total_files, mf.name, 0.0)
 
         try:
             if mf.media_type == MediaType.IMAGE:
@@ -333,63 +381,81 @@ def compress_folders_in_place(
                     captured_at=mf.captured_at,
                 )
             else:
-                def _on_vid_progress(fraction: float, _i=idx, _n=mf.name) -> None:
-                    if file_progress_cb:
-                        file_progress_cb(_i, total_files, _n, fraction)
-
-                orig_b, out_b = process_video(
-                    mf.path,
-                    dest_path,
-                    settings,
-                    captured_at=mf.captured_at,
-                    progress_cb=_on_vid_progress,
-                    cancel_check=cancel_check,
-                )
+                with video_sem:
+                    if cancel_check and cancel_check():
+                        raise InterruptedError("Procesamiento cancelado por el usuario.")
+                    orig_b, out_b = process_video(
+                        mf.path,
+                        dest_path,
+                        settings,
+                        captured_at=mf.captured_at,
+                        cancel_check=cancel_check,
+                        video_threads=video_threads,
+                    )
 
             if not _verify_output(dest_path):
                 raise RuntimeError("El archivo comprimido no pasó la verificación de tamaño.")
 
-            # Si cambió el nombre/extensión, borrar el original una vez verificada la salida
             if not same_target and mf.path.exists():
                 try:
                     mf.path.unlink()
                 except OSError as exc:
-                    summary.errors.append(f"No se pudo eliminar original {mf.path.name}: {exc}")
+                    with lock:
+                        summary.errors.append(f"No se pudo eliminar original {mf.path.name}: {exc}")
 
-            summary.outcomes.append(
-                FileTransferOutcome(
-                    source=mf.path,
-                    destination=dest_path,
-                    original_bytes=orig_b,
-                    output_bytes=out_b,
-                    status="ok",
+            with lock:
+                completed += 1
+                cur = completed
+                summary.outcomes.append(
+                    FileTransferOutcome(
+                        source=mf.path,
+                        destination=dest_path,
+                        original_bytes=orig_b,
+                        output_bytes=out_b,
+                        status="ok",
+                    )
                 )
-            )
-            if log_cb:
-                ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
-                log_cb(f"OK: {mf.path.parent.name}\\{dest_path.name} ({ratio:+.0f}%)")
-            if file_progress_cb:
-                file_progress_cb(idx, total_files, mf.name, 1.0)
+                if log_cb:
+                    ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
+                    log_cb(f"OK: {mf.path.parent.name}\\{dest_path.name} ({ratio:+.0f}%)")
+                if file_progress_cb:
+                    file_progress_cb(cur, total_files, mf.name, 1.0)
 
         except InterruptedError:
-            summary.cancelled = True
-            if log_cb:
-                log_cb(f"Cancelado durante {mf.name}")
-            break
+            with lock:
+                summary.cancelled = True
+                if log_cb:
+                    log_cb(f"Cancelado durante {mf.name}")
         except Exception as exc:
             err_msg = f"Error con {mf.name}: {exc}"
-            summary.errors.append(err_msg)
-            summary.outcomes.append(
-                FileTransferOutcome(
-                    source=mf.path,
-                    destination=None,
-                    original_bytes=mf.size_bytes,
-                    output_bytes=0,
-                    status="error",
-                    message=str(exc),
+            with lock:
+                completed += 1
+                cur = completed
+                summary.errors.append(err_msg)
+                summary.outcomes.append(
+                    FileTransferOutcome(
+                        source=mf.path,
+                        destination=None,
+                        original_bytes=mf.size_bytes,
+                        output_bytes=0,
+                        status="error",
+                        message=str(exc),
+                    )
                 )
-            )
-            if log_cb:
-                log_cb(err_msg)
+                if log_cb:
+                    log_cb(err_msg)
+                if file_progress_cb:
+                    file_progress_cb(cur, total_files, mf.name, 1.0)
+
+    if pool_size == 1 or total_files == 1:
+        for mf in all_files:
+            _compress_one(mf)
+            if summary.cancelled:
+                break
+    else:
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
+            futures = [pool.submit(_compress_one, mf) for mf in all_files]
+            for fut in as_completed(futures):
+                fut.result()
 
     return summary
