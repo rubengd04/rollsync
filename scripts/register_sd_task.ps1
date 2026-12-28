@@ -24,7 +24,6 @@ $xml = @"
   <Triggers>
     <EventTrigger>
       <Enabled>true</Enabled>
-      <Delay>PT2S</Delay>
       <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-Partition/Diagnostic"&gt;&lt;Select Path="Microsoft-Windows-Partition/Diagnostic"&gt;*[System[EventID=1006]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
     </EventTrigger>
   </Triggers>
