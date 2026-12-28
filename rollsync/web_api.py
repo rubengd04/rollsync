@@ -23,7 +23,9 @@ from rollsync.config import AppConfig, FOLDER_SEPARATOR, load_config, save_confi
 from rollsync.media_processor import generate_video_thumbnail
 from rollsync.models import (
     CompressionSettings,
+    DriveInfo,
     EventGroup,
+    FileTransferOutcome,
     ImageOutputFormat,
     MediaFile,
     MediaType,
@@ -55,6 +57,11 @@ from rollsync.transfer import (
 )
 from rollsync.utils import find_media_binary, format_bytes
 
+_MEDIA_FILE_FILTER = (
+    "Fotos y vídeos (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.tif;*.tiff;*.mp4;*.mov;*.avi;*.mts;*.m4v;*.mkv;*.webm;*.3gp)",
+    "Todos (*.*)",
+)
+
 
 def _pick_sample_files(files: list[MediaFile], limit: int = 3) -> list[MediaFile]:
     if len(files) <= limit:
@@ -85,6 +92,43 @@ def _thumbnail_data_uri(
     except Exception:
         return None
     return None
+
+
+def _format_outcome_entry(outcome: FileTransferOutcome, key_field: str, key_value: str) -> dict[str, Any]:
+    if outcome.status == "ok":
+        delta = outcome.original_bytes - outcome.output_bytes
+        pct = (delta / outcome.original_bytes * 100.0) if outcome.original_bytes > 0 else 0.0
+        pct_txt = f"-{pct:.0f}%" if pct >= 0 else f"+{abs(pct):.0f}%"
+        return {
+            key_field: key_value,
+            "kind": "ok",
+            "left": f"OK: {outcome.source.name} → {pct_txt}",
+            "right": f"{format_bytes(outcome.original_bytes)} → {format_bytes(outcome.output_bytes)}",
+        }
+    if outcome.status == "skipped":
+        return {
+            key_field: key_value,
+            "kind": "skipped",
+            "left": f"OMITIDO: {outcome.source.name} (ya en Drive)",
+            "right": "",
+        }
+    return {
+        key_field: key_value,
+        "kind": "error",
+        "left": f"ERROR: {outcome.source.name} ({outcome.message})",
+        "right": "",
+    }
+
+
+def _make_progress_payload(idx: int, total: int, name: str, frac: float) -> dict[str, Any]:
+    denom = max(1, total)
+    ratio = (idx / denom) if frac >= 1.0 else (((idx - 1) + frac) / denom)
+    return {
+        "idx": idx,
+        "total": total,
+        "filename": name,
+        "percent": round(ratio * 100, 1),
+    }
 
 
 class RollSyncApi:
@@ -120,8 +164,17 @@ class RollSyncApi:
             pass
 
     # ------------------------------------------------------------------
-    # Serializadores
+    # Serializadores y utilidades internas
     # ------------------------------------------------------------------
+    def _serialize_drive(self, sd: DriveInfo) -> dict[str, Any]:
+        return {
+            "letter": sd.letter,
+            "display_name": sd.display_name,
+            "used_label": format_bytes(sd.used_bytes),
+            "total_label": format_bytes(sd.total_bytes),
+            "is_camera_sd": sd.is_camera_sd,
+        }
+
     def _serialize_config(self) -> dict[str, Any]:
         data = asdict(self.config)
         data["compression_summary"] = self.config.compression_summary_label()
@@ -195,6 +248,22 @@ class RollSyncApi:
             "last_created_folder": self._last_created_folder,
         }
 
+    def _serialize_summary(self, summary: TransferSummary) -> dict[str, Any]:
+        return {
+            "processed_count": summary.processed_count,
+            "skipped_count": summary.skipped_count,
+            "error_count": summary.error_count,
+            "cancelled": summary.cancelled,
+            "original_label": format_bytes(summary.total_original_bytes),
+            "output_label": format_bytes(summary.total_output_bytes),
+            "saved_label": format_bytes(max(0, summary.saved_bytes)),
+            "saved_percent": round(summary.saved_percent, 1),
+            "cleaned_source_files": summary.cleaned_source_files,
+            "cleaned_thm_files": summary.cleaned_thm_files,
+            "created_folders": [str(p) for p in summary.created_folders],
+            "errors": list(summary.errors[:10]),
+        }
+
     def _rebuild_groups(self) -> None:
         if not self._scan_result or not self._scan_result.media_files:
             self._groups = []
@@ -204,32 +273,69 @@ class RollSyncApi:
         )
         self._groups = reconcile_groups_with_existing(raw_groups, self.config.destination_root)
 
-    # ------------------------------------------------------------------
-    # Inicialización y detección de SD
-    # ------------------------------------------------------------------
-    def get_initial_state(self) -> dict[str, Any]:
-        sd = find_camera_sd(preferred_label=self.config.sd_volume_label)
-        sd_info = None
-        if sd is not None:
-            sd_info = {
-                "letter": sd.letter,
-                "display_name": sd.display_name,
-                "used_label": format_bytes(sd.used_bytes),
-                "total_label": format_bytes(sd.total_bytes),
-                "is_camera_sd": sd.is_camera_sd,
-            }
-            self._source_root = Path(sd.letter)
-            self._source_is_sd = True
+    def _rescan_source(self) -> bool:
+        if self._source_root and self._source_root.exists():
             self._scan_result = scan_media_source(
                 self._source_root, ffprobe_path=self.config.ffprobe_path
             )
             self._rebuild_groups()
+            return True
+        return False
 
+    def _resolve_dialog_dir(self, preferred: str = "") -> str:
+        for candidate in (preferred, self.config.destination_root):
+            if candidate and Path(candidate).exists():
+                return candidate
+        return str(Path.home())
+
+    def _open_folder_dialog(self, initial_dir: str = "", allow_multiple: bool = False) -> tuple[str, ...]:
+        if self._window is None:
+            return ()
+        import webview
+
+        result = self._window.create_file_dialog(
+            webview.FileDialog.FOLDER,
+            directory=self._resolve_dialog_dir(initial_dir),
+            allow_multiple=allow_multiple,
+        )
+        return tuple(str(p) for p in result) if result else ()
+
+    def _open_file_dialog(
+        self,
+        initial_dir: str = "",
+        file_types: tuple[str, ...] = (),
+        allow_multiple: bool = False,
+    ) -> tuple[str, ...]:
+        if self._window is None:
+            return ()
+        import webview
+
+        result = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=self._resolve_dialog_dir(initial_dir),
+            allow_multiple=allow_multiple,
+            file_types=file_types,
+        )
+        return tuple(str(p) for p in result) if result else ()
+
+    def _reconcile_manual_edit(self) -> None:
+        self._groups = reconcile_groups_with_existing(
+            self._groups,
+            self.config.destination_root,
+            auto_merge_same_folder=False,
+            auto_uncheck_complete=False,
+        )
+
+    # ------------------------------------------------------------------
+    # Inicialización y detección de SD
+    # ------------------------------------------------------------------
+    def get_initial_state(self) -> dict[str, Any]:
+        sd_state = self.detect_sd()
         return {
             "config": self._serialize_config(),
-            "sd": sd_info,
+            "sd": sd_state["sd"],
             "sd_watcher_registered": is_sd_watcher_registered(),
-            "scan": self._serialize_scan_state(),
+            "scan": sd_state["scan"],
         }
 
     def detect_sd(self) -> dict[str, Any]:
@@ -239,102 +345,26 @@ class RollSyncApi:
                 self._source_root = None
                 self._scan_result = None
                 self._groups = []
-            return {
-                "sd": None,
-                "scan": self._serialize_scan_state(),
-            }
+            return {"sd": None, "scan": self._serialize_scan_state()}
 
         self._source_root = Path(sd.letter)
         self._source_is_sd = True
-        self._scan_result = scan_media_source(
-            self._source_root, ffprobe_path=self.config.ffprobe_path
-        )
-        self._rebuild_groups()
-        return {
-            "sd": {
-                "letter": sd.letter,
-                "display_name": sd.display_name,
-                "used_label": format_bytes(sd.used_bytes),
-                "total_label": format_bytes(sd.total_bytes),
-                "is_camera_sd": sd.is_camera_sd,
-            },
-            "scan": self._serialize_scan_state(),
-        }
+        self._rescan_source()
+        return {"sd": self._serialize_drive(sd), "scan": self._serialize_scan_state()}
 
     def rescan_current_source(self) -> dict[str, Any]:
-        if self._source_root and self._source_root.exists():
-            self._scan_result = scan_media_source(
-                self._source_root, ffprobe_path=self.config.ffprobe_path
-            )
-            self._rebuild_groups()
-            return {"ok": True, "scan": self._serialize_scan_state()}
-        return {"ok": False, "scan": self._serialize_scan_state()}
-
-    def _open_folder_dialog(self, initial_dir: str = "") -> str:
-        if self._window is None:
-            return ""
-        import webview
-
-        directory = initial_dir if (initial_dir and Path(initial_dir).exists()) else str(Path.home())
-        result = self._window.create_file_dialog(
-            webview.FileDialog.FOLDER, directory=directory
-        )
-        if result and len(result) > 0:
-            return str(result[0])
-        return ""
-
-    def _open_file_dialog(self, initial_dir: str = "", file_types: tuple[str, ...] = ()) -> str:
-        if self._window is None:
-            return ""
-        import webview
-
-        directory = initial_dir if (initial_dir and Path(initial_dir).exists()) else str(Path.home())
-        result = self._window.create_file_dialog(
-            webview.FileDialog.OPEN,
-            directory=directory,
-            allow_multiple=False,
-            file_types=file_types,
-        )
-        if result and len(result) > 0:
-            return str(result[0])
-        return ""
-
-    def pick_source_folder(self) -> dict[str, Any]:
-        folder = self._open_folder_dialog(str(self._source_root) if self._source_root else "")
-        if not folder:
-            return {"cancelled": True}
-        self._source_root = Path(folder)
-        self._source_is_sd = False
-        self._scan_result = scan_media_source(
-            self._source_root, ffprobe_path=self.config.ffprobe_path
-        )
-        self._rebuild_groups()
-        return {
-            "cancelled": False,
-            "folder_name": self._source_root.name,
-            "scan": self._serialize_scan_state(),
-        }
+        ok = self._rescan_source()
+        return {"ok": ok, "scan": self._serialize_scan_state()}
 
     def pick_dest_folder(self) -> dict[str, Any]:
-        folder = self._open_folder_dialog(self.config.destination_root)
-        if not folder:
+        selected = self._open_folder_dialog(self.config.destination_root)
+        if not selected:
             return {"cancelled": True}
-        self.config.destination_root = folder
+        self.config.destination_root = selected[0]
         save_config(self.config)
         self._rebuild_groups()
         return {
             "cancelled": False,
-            "config": self._serialize_config(),
-            "scan": self._serialize_scan_state(),
-        }
-
-    def set_dest_folder(self, folder: str) -> dict[str, Any]:
-        cleaned = folder.strip()
-        self.config.destination_root = cleaned
-        save_config(self.config)
-        if cleaned and Path(cleaned).exists():
-            self._rebuild_groups()
-        return {
             "config": self._serialize_config(),
             "scan": self._serialize_scan_state(),
         }
@@ -383,22 +413,12 @@ class RollSyncApi:
     def merge_selected_groups(self, group_ids: list[str]) -> dict[str, Any]:
         if len(group_ids) >= 2:
             self._groups = merge_groups(self._groups, group_ids)
-            self._groups = reconcile_groups_with_existing(
-                self._groups,
-                self.config.destination_root,
-                auto_merge_same_folder=False,
-                auto_uncheck_complete=False,
-            )
+            self._reconcile_manual_edit()
         return {"scan": self._serialize_scan_state()}
 
     def split_event_group(self, group_id: str) -> dict[str, Any]:
         self._groups = split_group(self._groups, group_id, cutoff_hour=self.config.cutoff_hour)
-        self._groups = reconcile_groups_with_existing(
-            self._groups,
-            self.config.destination_root,
-            auto_merge_same_folder=False,
-            auto_uncheck_complete=False,
-        )
+        self._reconcile_manual_edit()
         return {"scan": self._serialize_scan_state()}
 
     # ------------------------------------------------------------------
@@ -419,7 +439,6 @@ class RollSyncApi:
         thm_files = self._scan_result.thm_files if (self._scan_result and clear_sd) else []
         settings = self.config.to_compression_settings()
 
-        # Enviar metadatos de la cola de carpetas antes de empezar
         queue_items = [
             {
                 "group_id": pf.group.group_id,
@@ -433,41 +452,6 @@ class RollSyncApi:
         self._transfer_cancel.clear()
         self._transfer_running = True
 
-        def _on_outcome(outcome, group_id: str) -> None:
-            if outcome.status == "ok":
-                delta = outcome.original_bytes - outcome.output_bytes
-                pct = (delta / outcome.original_bytes * 100.0) if outcome.original_bytes > 0 else 0.0
-                pct_txt = f"-{pct:.0f}%" if pct >= 0 else f"+{abs(pct):.0f}%"
-                self._emit(
-                    "transfer:entry",
-                    {
-                        "group_id": group_id,
-                        "kind": "ok",
-                        "left": f"OK: {outcome.source.name} → {pct_txt}",
-                        "right": f"{format_bytes(outcome.original_bytes)} → {format_bytes(outcome.output_bytes)}",
-                    },
-                )
-            elif outcome.status == "skipped":
-                self._emit(
-                    "transfer:entry",
-                    {
-                        "group_id": group_id,
-                        "kind": "skipped",
-                        "left": f"OMITIDO: {outcome.source.name} (ya en Drive)",
-                        "right": "",
-                    },
-                )
-            else:
-                self._emit(
-                    "transfer:entry",
-                    {
-                        "group_id": group_id,
-                        "kind": "error",
-                        "left": f"ERROR: {outcome.source.name} ({outcome.message})",
-                        "right": "",
-                    },
-                )
-
         def _worker() -> None:
             try:
                 summary = execute_transfer_plan(
@@ -477,15 +461,11 @@ class RollSyncApi:
                     thm_files_to_clean=thm_files,
                     skip_existing=self.config.skip_existing_files,
                     file_progress_cb=lambda idx, total, name, frac: self._emit(
-                        "transfer:progress",
-                        {
-                            "idx": idx,
-                            "total": total,
-                            "filename": name,
-                            "percent": round((idx / max(1, total)) * 100, 1) if frac >= 1.0 else round((((idx - 1) + frac) / max(1, total)) * 100, 1),
-                        },
+                        "transfer:progress", _make_progress_payload(idx, total, name, frac)
                     ),
-                    file_outcome_cb=_on_outcome,
+                    file_outcome_cb=lambda out, gid: self._emit(
+                        "transfer:entry", _format_outcome_entry(out, "group_id", gid)
+                    ),
                     cancel_check=self._transfer_cancel.is_set,
                 )
                 if summary.cleaned_thm_files > 0:
@@ -500,11 +480,7 @@ class RollSyncApi:
                     )
                 if summary.created_folders:
                     self._last_created_folder = str(summary.created_folders[-1])
-                if self._source_root and self._source_root.exists():
-                    self._scan_result = scan_media_source(
-                        self._source_root, ffprobe_path=self.config.ffprobe_path
-                    )
-                    self._rebuild_groups()
+                self._rescan_source()
                 self._emit(
                     "transfer:done",
                     {
@@ -522,33 +498,10 @@ class RollSyncApi:
         self._transfer_cancel.set()
         return True
 
-    def _serialize_summary(self, summary: TransferSummary) -> dict[str, Any]:
-        return {
-            "processed_count": summary.processed_count,
-            "skipped_count": summary.skipped_count,
-            "error_count": summary.error_count,
-            "cancelled": summary.cancelled,
-            "original_label": format_bytes(summary.total_original_bytes),
-            "output_label": format_bytes(summary.total_output_bytes),
-            "saved_label": format_bytes(max(0, summary.saved_bytes)),
-            "saved_percent": round(summary.saved_percent, 1),
-            "cleaned_source_files": summary.cleaned_source_files,
-            "cleaned_thm_files": summary.cleaned_thm_files,
-            "created_folders": [str(p) for p in summary.created_folders],
-            "errors": list(summary.errors[:10]),
-        }
-
-    def delete_group_backed_up(self, group_id: str) -> dict[str, Any]:
-        target = next((g for g in self._groups if g.group_id == group_id), None)
-        if target is None or target.matched_folder is None:
-            return {"ok": False, "error": "Grupo no encontrado."}
+    def _run_cleanup(self, groups: list[EventGroup], clean_all_thm: bool) -> dict[str, Any]:
         thm_list = self._scan_result.thm_files if self._scan_result else []
-        res = delete_backed_up_from_source([target], thm_files=thm_list, clean_all_thm=False)
-        if self._source_root and self._source_root.exists():
-            self._scan_result = scan_media_source(
-                self._source_root, ffprobe_path=self.config.ffprobe_path
-            )
-            self._rebuild_groups()
+        res = delete_backed_up_from_source(groups, thm_files=thm_list, clean_all_thm=clean_all_thm)
+        self._rescan_source()
         return {
             "ok": True,
             "deleted_files": res.deleted_files,
@@ -557,6 +510,12 @@ class RollSyncApi:
             "errors": res.errors[:5],
             "scan": self._serialize_scan_state(),
         }
+
+    def delete_group_backed_up(self, group_id: str) -> dict[str, Any]:
+        target = next((g for g in self._groups if g.group_id == group_id), None)
+        if target is None or target.matched_folder is None:
+            return {"ok": False, "error": "Grupo no encontrado."}
+        return self._run_cleanup([target], clean_all_thm=False)
 
     def delete_all_backed_up(self) -> dict[str, Any]:
         matched_groups = [
@@ -564,21 +523,7 @@ class RollSyncApi:
         ]
         if not matched_groups:
             return {"ok": False, "error": "No hay archivos verificados en Drive para borrar."}
-        thm_list = self._scan_result.thm_files if self._scan_result else []
-        res = delete_backed_up_from_source(matched_groups, thm_files=thm_list, clean_all_thm=True)
-        if self._source_root and self._source_root.exists():
-            self._scan_result = scan_media_source(
-                self._source_root, ffprobe_path=self.config.ffprobe_path
-            )
-            self._rebuild_groups()
-        return {
-            "ok": True,
-            "deleted_files": res.deleted_files,
-            "deleted_thm_files": res.deleted_thm_files,
-            "freed_label": format_bytes(res.freed_bytes),
-            "errors": res.errors[:5],
-            "scan": self._serialize_scan_state(),
-        }
+        return self._run_cleanup(matched_groups, clean_all_thm=True)
 
     # ------------------------------------------------------------------
     # Compresor de archivos y carpetas in-place (multi-selección)
@@ -622,50 +567,24 @@ class RollSyncApi:
         return None
 
     def pick_compress_files(self, last_dir: str = "") -> dict[str, Any]:
-        if self._window is None:
-            return {"cancelled": True}
-        import webview
-
-        initial = last_dir if (last_dir and Path(last_dir).exists()) else (
-            self.config.destination_root if Path(self.config.destination_root).exists() else str(Path.home())
-        )
-        result = self._window.create_file_dialog(
-            webview.FileDialog.OPEN,
-            directory=initial,
+        selected = self._open_file_dialog(
+            initial_dir=last_dir,
+            file_types=_MEDIA_FILE_FILTER,
             allow_multiple=True,
-            file_types=(
-                "Fotos y vídeos (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.tif;*.tiff;*.mp4;*.mov;*.avi;*.mts;*.m4v;*.mkv;*.webm;*.3gp)",
-                "Todos (*.*)",
-            ),
         )
-        if not result:
+        if not selected:
             return {"cancelled": True}
 
-        items: list[dict[str, Any]] = []
-        for raw in result:
-            info = self._inspect_compress_file(Path(raw))
-            if info is not None:
-                items.append(info)
+        items = [info for raw in selected if (info := self._inspect_compress_file(Path(raw))) is not None]
         return {"cancelled": False, "items": items}
 
     def pick_compress_folders(self, last_dir: str = "") -> dict[str, Any]:
-        if self._window is None:
-            return {"cancelled": True}
-        import webview
-
-        initial = last_dir if (last_dir and Path(last_dir).exists()) else (
-            self.config.destination_root if Path(self.config.destination_root).exists() else str(Path.home())
-        )
-        result = self._window.create_file_dialog(
-            webview.FileDialog.FOLDER,
-            directory=initial,
-            allow_multiple=True,
-        )
-        if not result:
+        selected = self._open_folder_dialog(initial_dir=last_dir, allow_multiple=True)
+        if not selected:
             return {"cancelled": True}
 
         items: list[dict[str, Any]] = []
-        for raw in result:
+        for raw in selected:
             p = Path(raw)
             if not p.is_dir():
                 continue
@@ -683,12 +602,6 @@ class RollSyncApi:
                 }
             )
         return {"cancelled": False, "items": items}
-
-    def pick_compress_folder(self, last_dir: str = "") -> dict[str, Any]:
-        res = self.pick_compress_folders(last_dir)
-        if res.get("cancelled") or not res.get("items"):
-            return {"cancelled": True}
-        return {"cancelled": False, "folder": res["items"][0]}
 
     def start_compress_folders(
         self, target_paths: list[str], options: dict[str, Any]
@@ -709,7 +622,6 @@ class RollSyncApi:
             ffprobe_path=self.config.ffprobe_path,
         )
 
-        # Construir cola por elemento seleccionado
         queue_items: list[dict[str, Any]] = []
         total_planned_files = 0
         for t in targets:
@@ -744,31 +656,6 @@ class RollSyncApi:
         self._compress_cancel.clear()
         self._compress_running = True
 
-        def _on_outcome(outcome, item_key: str) -> None:
-            if outcome.status == "ok":
-                delta = outcome.original_bytes - outcome.output_bytes
-                pct = (delta / outcome.original_bytes * 100.0) if outcome.original_bytes > 0 else 0.0
-                pct_txt = f"-{pct:.0f}%" if pct >= 0 else f"+{abs(pct):.0f}%"
-                self._emit(
-                    "compress:entry",
-                    {
-                        "key": item_key,
-                        "kind": "ok",
-                        "left": f"OK: {outcome.source.name} → {pct_txt}",
-                        "right": f"{format_bytes(outcome.original_bytes)} → {format_bytes(outcome.output_bytes)}",
-                    },
-                )
-            else:
-                self._emit(
-                    "compress:entry",
-                    {
-                        "key": item_key,
-                        "kind": "error",
-                        "left": f"ERROR: {outcome.source.name} ({outcome.message})",
-                        "right": "",
-                    },
-                )
-
         def _worker() -> None:
             try:
                 summary = compress_folders_in_place(
@@ -776,15 +663,11 @@ class RollSyncApi:
                     settings,
                     ffprobe_path=self.config.ffprobe_path,
                     file_progress_cb=lambda idx, total, name, frac: self._emit(
-                        "compress:progress",
-                        {
-                            "idx": idx,
-                            "total": total,
-                            "filename": name,
-                            "percent": round((idx / max(1, total)) * 100, 1) if frac >= 1.0 else round((((idx - 1) + frac) / max(1, total)) * 100, 1),
-                        },
+                        "compress:progress", _make_progress_payload(idx, total, name, frac)
                     ),
-                    file_outcome_cb=_on_outcome,
+                    file_outcome_cb=lambda out, key: self._emit(
+                        "compress:entry", _format_outcome_entry(out, "key", key)
+                    ),
                     cancel_check=self._compress_cancel.is_set,
                 )
                 self._emit("compress:done", {"summary": self._serialize_summary(summary)})
@@ -802,10 +685,10 @@ class RollSyncApi:
     # Ajustes y tarea programada de Windows
     # ------------------------------------------------------------------
     def pick_credentials_file(self) -> dict[str, Any]:
-        path = self._open_file_dialog(file_types=("JSON (*.json)", "Todos (*.*)"))
-        if not path:
+        selected = self._open_file_dialog(file_types=("JSON (*.json)", "Todos (*.*)"))
+        if not selected:
             return {"cancelled": True}
-        return {"cancelled": False, "path": path}
+        return {"cancelled": False, "path": selected[0]}
 
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         prev_cutoff = self.config.cutoff_hour
@@ -861,10 +744,10 @@ class RollSyncApi:
     # Compartir carpeta en Google Drive (Fase 2)
     # ------------------------------------------------------------------
     def pick_share_folder(self, initial_dir: str = "") -> dict[str, Any]:
-        folder = self._open_folder_dialog(initial_dir or self.config.destination_root)
-        if not folder:
+        selected = self._open_folder_dialog(initial_dir or self.config.destination_root)
+        if not selected:
             return {"cancelled": True}
-        return {"cancelled": False, "path": folder}
+        return {"cancelled": False, "path": selected[0]}
 
     def generate_drive_link(self, folder_path: str) -> dict[str, Any]:
         try:
