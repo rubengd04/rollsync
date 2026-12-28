@@ -23,15 +23,6 @@
             SD no detectada
           </button>
         </div>
-
-        <div class="header-actions">
-          <button id="btn-open-source" class="btn btn-surface">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-            </svg>
-            Abrir carpeta…
-          </button>
-        </div>
       </div>
 
       <nav class="tab-strip" role="tablist">
@@ -83,16 +74,17 @@
           </button>
         </div>
 
-        <!-- Resumen del escaneo + botón Agrupar -->
+        <!-- Resumen del escaneo + acciones de agrupación sobre la selección única -->
         <div class="summary-bar">
           <div id="scan-status" class="status-line">Buscando tarjeta SD…</div>
-          <button id="btn-merge" class="btn btn-accent-soft btn-sm" type="button" disabled>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/>
-              <path d="M6 21V9a9 9 0 0 0 9 9"/>
-            </svg>
-            Agrupar seleccionados (0)
-          </button>
+          <div class="actions-group">
+            <button id="btn-split-selected" class="btn btn-sm hidden" type="button">
+              Desagrupar
+            </button>
+            <button id="btn-merge" class="btn btn-accent-soft btn-sm" type="button" disabled>
+              Agrupar seleccionados (0)
+            </button>
+          </div>
         </div>
 
         <!-- Lista de eventos agrupada en un contenedor limpio -->

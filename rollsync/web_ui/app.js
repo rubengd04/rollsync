@@ -4,7 +4,6 @@ const state = {
   config: null,
   sd: null,
   scan: null,
-  selectedForMerge: new Set(),
   compressFolders: [],
   shareLink: "",
   shareMessage: "",
@@ -84,12 +83,6 @@ function renderHeader() {
     badge.className = "pill pill-ok sd-pill";
     badge.disabled = false;
     badge.title = `Abrir ${state.sd.display_name} en el Explorador`;
-  } else if (state.scan && state.scan.source_root && !state.scan.source_is_sd) {
-    const name = state.scan.source_root.split("\\").pop() || state.scan.source_root;
-    badge.textContent = `● ${name}`;
-    badge.className = "pill pill-warn sd-pill";
-    badge.disabled = false;
-    badge.title = `Abrir ${state.scan.source_root} en el Explorador`;
   } else {
     badge.textContent = "SD no detectada";
     badge.className = "pill pill-neutral sd-pill";
@@ -103,29 +96,32 @@ function renderDestStrip() {
   $("dest-path-text").textContent = state.config.destination_root || "Sin destino configurado";
 }
 
-/* ==================== IMPORT EVENTS LIST ==================== */
+/* ==================== IMPORT EVENTS LIST (SELECCIÓN ÚNICA) ==================== */
+function getSelectedGroups() {
+  const groups = (state.scan && state.scan.groups) || [];
+  return groups.filter((g) => g.included);
+}
+
 function renderScanState() {
   const scan = state.scan;
   const list = $("cards-list");
   list.innerHTML = "";
-  state.selectedForMerge.clear();
-  updateMergeButton();
 
   if (!scan || !scan.source_root) {
     list.classList.add("empty-box");
-    $("scan-status").textContent = "Conecta tu tarjeta SD o pulsa «Abrir carpeta…» para comenzar.";
-    list.innerHTML = `<div class="empty-state"><strong>Ningún origen cargado</strong><span>Inserta la SD de la cámara o selecciona una carpeta del equipo.</span></div>`;
+    $("scan-status").textContent = "Conecta la tarjeta SD de la cámara para comenzar.";
+    list.innerHTML = `<div class="empty-state"><strong>Ninguna SD detectada</strong><span>Inserta la tarjeta SD y pulsa «Reescanear».</span></div>`;
     $("btn-clean-dups").classList.add("hidden");
-    updateSelectionSummary();
+    updateSelectionActions();
     return;
   }
 
   if (scan.groups.length === 0) {
     list.classList.add("empty-box");
     $("scan-status").textContent = `No se encontraron fotos ni vídeos en ${scan.source_root}.`;
-    list.innerHTML = `<div class="empty-state"><strong>Tarjeta o carpeta vacía</strong><span>No hay fotos ni vídeos pendientes de importar.</span></div>`;
+    list.innerHTML = `<div class="empty-state"><strong>Tarjeta vacía</strong><span>No hay fotos ni vídeos pendientes de importar.</span></div>`;
     $("btn-clean-dups").classList.add("hidden");
-    updateSelectionSummary();
+    updateSelectionActions();
     return;
   }
 
@@ -135,8 +131,10 @@ function renderScanState() {
     `${scan.image_count} fotos y ${scan.video_count} vídeos (${scan.total_size_label}) en ${scan.groups.length} ${evWord}`;
 
   for (const g of scan.groups) {
-    list.appendChild(createEventRow(g));
-    loadThumbnailsAsync(g.group_id);
+    const row = createEventRow(g);
+    list.appendChild(row);
+    const stackEl = row.querySelector(".thumb-stack");
+    loadThumbnailsAsync(g.group_id, stackEl);
   }
 
   const cleanBtn = $("btn-clean-dups");
@@ -150,13 +148,10 @@ function renderScanState() {
   const shareLast = $("btn-share-last");
   shareLast.classList.toggle("hidden", !scan.last_created_folder);
 
-  updateSelectionSummary();
+  updateSelectionActions();
 }
 
-function buildStatusBadge(g, isSelectedForMerge) {
-  if (isSelectedForMerge) {
-    return `<span class="pill pill-accent">Para agrupar</span>`;
-  }
+function buildStatusBadge(g) {
   if (g.match) {
     if (g.match.is_complete) {
       return `<span class="pill pill-ok">✓ Ya en Drive (${g.match.matched_files}/${g.match.total_files})</span>`;
@@ -171,14 +166,11 @@ function buildStatusBadge(g, isSelectedForMerge) {
 
 function createEventRow(g) {
   const row = document.createElement("div");
-  row.className = "event-row";
+  row.className = `event-row${g.included ? " selected-group" : ""}`;
   row.dataset.groupId = g.group_id;
-  row.title = "Haz clic en la fila para seleccionarla y agrupar varios días";
+  row.title = "Selecciona una o varias filas para agrupar, desagrupar o procesar";
 
-  const parts = [];
-  parts.push(`${g.image_count} fotos`);
-  parts.push(`${g.video_count} vídeos`);
-  const countsTxt = `${parts.join(", ")} · ${g.size_label}`;
+  const countsTxt = `${g.image_count} fotos, ${g.video_count} vídeos · ${g.size_label}`;
 
   let deleteBtnHtml = "";
   if (g.match && g.match.matched_files > 0) {
@@ -188,7 +180,6 @@ function createEventRow(g) {
     deleteBtnHtml = `<button class="btn btn-sm btn-danger btn-del-dup" type="button">${lbl}</button>`;
   }
 
-  // En carpetas ya existentes en Drive no mostramos la ruta redundante; en nuevas sí
   const showPreviewPath = !g.match;
   const previewPathHtml = showPreviewPath
     ? `<span>·</span><span class="row-preview-path">→ ${escapeHtml(g.preview_rel)}</span>`
@@ -198,12 +189,12 @@ function createEventRow(g) {
 
   row.innerHTML = `
     <div class="row-check">
-      <input type="checkbox" class="chk-inc" ${g.included ? "checked" : ""} title="Incluir al importar" />
+      <input type="checkbox" class="chk-inc" ${g.included ? "checked" : ""} title="Seleccionar fila" />
     </div>
 
-    <div class="thumb-stack" id="thumbs-${CSS.escape(g.group_id)}">
-      <div class="stack-card card-back"></div>
-      <div class="stack-card card-mid"></div>
+    <div class="thumb-stack">
+      <div class="stack-card card-back hidden"></div>
+      <div class="stack-card card-mid hidden"></div>
       <div class="stack-card card-front">…</div>
     </div>
 
@@ -216,7 +207,7 @@ function createEventRow(g) {
           value="${escapeHtml(g.name)}"
           placeholder="Añadir nombre opcional…"
         />
-        <span class="badge-slot">${buildStatusBadge(g, false)}</span>
+        <span class="badge-slot">${buildStatusBadge(g)}</span>
       </div>
       <div class="row-line-2">
         <span>${countsTxt}</span>
@@ -229,15 +220,23 @@ function createEventRow(g) {
     </div>
   `;
 
-  // Checkbox Importar
   const chkInc = row.querySelector(".chk-inc");
+  const applySelection = async (checked) => {
+    chkInc.checked = checked;
+    g.included = checked;
+    row.classList.toggle("selected-group", checked);
+    updateSelectionActions();
+    await api().set_group_included(g.group_id, checked);
+  };
+
   chkInc.addEventListener("click", (e) => e.stopPropagation());
-  chkInc.addEventListener("change", async (e) => {
-    const updated = await api().set_group_included(g.group_id, e.target.checked);
-    if (updated) {
-      g.included = updated.included;
-      updateSelectionSummary();
-    }
+  chkInc.addEventListener("change", (e) => {
+    applySelection(e.target.checked);
+  });
+
+  // Clic en cualquier parte libre de la fila alterna la MISMA selección única
+  row.addEventListener("click", () => {
+    applySelection(!g.included);
   });
 
   // Edición inline de nombre
@@ -258,21 +257,6 @@ function createEventRow(g) {
         }
       }
     }, 150);
-  });
-
-  // Clic en la fila para seleccionar / deseleccionar para agrupar
-  const badgeSlot = row.querySelector(".badge-slot");
-  row.addEventListener("click", () => {
-    const selected = !state.selectedForMerge.has(g.group_id);
-    if (selected) {
-      state.selectedForMerge.add(g.group_id);
-      row.classList.add("selected-group");
-    } else {
-      state.selectedForMerge.delete(g.group_id);
-      row.classList.remove("selected-group");
-    }
-    badgeSlot.innerHTML = buildStatusBadge(g, selected);
-    updateMergeButton();
   });
 
   // Botón borrar duplicados de la SD
@@ -303,15 +287,13 @@ function createEventRow(g) {
   return row;
 }
 
-async function loadThumbnailsAsync(groupId) {
+async function loadThumbnailsAsync(groupId, stackEl) {
+  if (!stackEl) return;
   try {
     const thumbs = await api().get_group_thumbnails(groupId);
-    const container = document.getElementById(`thumbs-${groupId}`);
-    if (!container) return;
-
-    const front = container.querySelector(".card-front");
-    const mid = container.querySelector(".card-mid");
-    const back = container.querySelector(".card-back");
+    const front = stackEl.querySelector(".card-front");
+    const mid = stackEl.querySelector(".card-mid");
+    const back = stackEl.querySelector(".card-back");
 
     const setCard = (el, item) => {
       if (!el) return;
@@ -335,38 +317,54 @@ async function loadThumbnailsAsync(groupId) {
     setCard(front, thumbs[0]);
     setCard(mid, thumbs[1] || null);
     setCard(back, thumbs[2] || null);
-  } catch { /* ignore */ }
+  } catch {
+    const front = stackEl.querySelector(".card-front");
+    if (front) front.textContent = "!";
+  }
 }
 
-function updateMergeButton() {
-  const n = state.selectedForMerge.size;
-  const btn = $("btn-merge");
-  btn.innerHTML = `
+function updateSelectionActions() {
+  const groups = (state.scan && state.scan.groups) || [];
+  const selected = getSelectedGroups();
+  const n = selected.length;
+  const multiSelected = selected.filter((g) => g.is_multi_day);
+
+  // Botón Agrupar (activo cuando hay 2+ filas seleccionadas)
+  const btnMerge = $("btn-merge");
+  btnMerge.innerHTML = `
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/>
       <path d="M6 21V9a9 9 0 0 0 9 9"/>
     </svg>
-    Agrupar seleccionados (${n})
+    Agrupar (${n})
   `;
-  btn.disabled = n < 2;
-}
+  btnMerge.disabled = n < 2;
 
-function updateSelectionSummary() {
-  const groups = (state.scan && state.scan.groups) || [];
-  const included = groups.filter((g) => g.included && g.file_count > 0);
-  const totalFiles = included.reduce((acc, g) => acc + g.file_count, 0);
-  const totalBytes = included.reduce((acc, g) => acc + (g.size_bytes || 0), 0);
+  // Botón Desagrupar (visible cuando hay al menos 1 evento multi-día seleccionado)
+  const btnSplit = $("btn-split-selected");
+  if (multiSelected.length > 0) {
+    btnSplit.textContent =
+      multiSelected.length === 1 ? "Desagrupar" : `Desagrupar (${multiSelected.length})`;
+    btnSplit.classList.remove("hidden");
+  } else {
+    btnSplit.classList.add("hidden");
+  }
+
+  // Resumen inferior y botón Procesar y mover
+  const withFiles = selected.filter((g) => g.file_count > 0);
+  const totalFiles = withFiles.reduce((acc, g) => acc + g.file_count, 0);
+  const totalBytes = withFiles.reduce((acc, g) => acc + (g.size_bytes || 0), 0);
   const summaryEl = $("selection-summary");
   const startBtn = $("btn-start-transfer");
 
   if (totalFiles > 0) {
-    const folderWord = included.length === 1 ? "carpeta" : "carpetas";
+    const folderWord = withFiles.length === 1 ? "carpeta" : "carpetas";
     summaryEl.innerHTML =
       `Listo para importar: <strong>${totalFiles} archivos</strong> en ` +
-      `<strong>${included.length} ${folderWord}</strong> · ${formatBytesJs(totalBytes)}`;
+      `<strong>${withFiles.length} ${folderWord}</strong> · ${formatBytesJs(totalBytes)}`;
     startBtn.disabled = false;
   } else if (groups.length > 0) {
-    summaryEl.textContent = "Todos los eventos ya están en Drive o están desmarcados.";
+    summaryEl.textContent = "Selecciona al menos un evento para agrupar o procesar.";
     startBtn.disabled = true;
   } else {
     summaryEl.textContent = "Sin archivos seleccionados.";
@@ -552,41 +550,41 @@ function bindEvents() {
     api().open_source_folder();
   });
 
-  $("btn-open-source").addEventListener("click", async () => {
-    const res = await api().pick_source_folder();
-    if (!res.cancelled) {
-      state.sd = null;
-      state.scan = res.scan;
-      switchMainTab("import");
-      renderHeader();
-      renderScanState();
-    }
-  });
-
-  $("btn-browse-dest").addEventListener("click", async () => {
-    const res = await api().pick_dest_folder();
-    if (!res.cancelled) {
-      state.config = res.config;
-      state.scan = res.scan;
-      renderDestStrip();
-      renderScanState();
-    }
+  // "Cambiar" junto al destino lleva directamente a Ajustes -> General
+  $("btn-browse-dest").addEventListener("click", () => {
+    switchMainTab("settings");
+    switchSubTab("general");
+    setTimeout(() => $("set-dest").focus(), 50);
   });
 
   $("btn-rescan").addEventListener("click", async () => {
     $("scan-status").textContent = "Escaneando…";
-    const res = state.sd ? await api().detect_sd() : await api().rescan_current_source();
-    if ("sd" in res) state.sd = res.sd;
+    const res = await api().detect_sd();
+    state.sd = res.sd;
     state.scan = res.scan;
     renderHeader();
     renderScanState();
   });
 
+  // Agrupar las filas seleccionadas (mínimo 2)
   $("btn-merge").addEventListener("click", async () => {
-    const ids = Array.from(state.selectedForMerge);
-    if (ids.length < 2) return;
-    const res = await api().merge_selected_groups(ids);
+    const selected = getSelectedGroups();
+    if (selected.length < 2) return;
+    const res = await api().merge_selected_groups(selected.map((g) => g.group_id));
     state.scan = res.scan;
+    renderScanState();
+  });
+
+  // Desagrupar los eventos multi-día seleccionados
+  $("btn-split-selected").addEventListener("click", async () => {
+    const multi = getSelectedGroups().filter((g) => g.is_multi_day);
+    if (multi.length === 0) return;
+    let latestScan = state.scan;
+    for (const g of multi) {
+      const res = await api().split_event_group(g.group_id);
+      latestScan = res.scan;
+    }
+    state.scan = latestScan;
     renderScanState();
   });
 
@@ -610,7 +608,7 @@ function bindEvents() {
     if (!res.ok) {
       $("btn-cancel-transfer").classList.add("hidden");
       $("btn-rescan").disabled = false;
-      updateSelectionSummary();
+      updateSelectionActions();
       showToast(res.error || "No se pudo iniciar la transferencia");
     }
   });

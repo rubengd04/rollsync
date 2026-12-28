@@ -53,8 +53,8 @@ def is_sd_watcher_registered() -> bool:
     try:
         proc = subprocess.run(
             ["schtasks", "/Query", "/TN", SD_TASK_NAME],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=10,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
