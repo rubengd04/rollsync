@@ -238,3 +238,27 @@ def test_parallel_transfer_processes_batch_safely(tmp_path: Path):
     assert summary.cleaned_source_files == 12
     out_dir = dest_root / "2026" / "12-26"
     assert len(list(out_dir.glob("*.JPG"))) == 12
+
+
+def test_compress_in_place_accepts_individual_files_and_folders(tmp_path: Path):
+    folder = tmp_path / "Viaje"
+    folder.mkdir()
+    single_file = tmp_path / "suelta.JPG"
+    folder_file = folder / "dentro.JPG"
+    Image.effect_noise((500, 375), 35).convert("RGB").save(single_file, format="JPEG", quality=98)
+    Image.effect_noise((500, 375), 35).convert("RGB").save(folder_file, format="JPEG", quality=98)
+
+    orig_single = single_file.stat().st_size
+    events: list[tuple[str, str]] = []
+    summary = compress_folders_in_place(
+        [single_file, folder],
+        CompressionSettings(image_format=ImageOutputFormat.JPEG, jpeg_quality=72),
+        file_outcome_cb=lambda outcome, key: events.append((outcome.source.name, key)),
+    )
+
+    assert summary.processed_count == 2
+    assert summary.error_count == 0
+    assert single_file.exists() and single_file.stat().st_size < orig_single
+    assert folder_file.exists()
+    assert len(events) == 2
+    assert {name for name, _ in events} == {"suelta.JPG", "dentro.JPG"}

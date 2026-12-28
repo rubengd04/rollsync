@@ -193,77 +193,165 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 2: CONVERSOR (COMPRIMIR CARPETAS) ==================== -->
+      <!-- ==================== TAB 2: CONVERSOR Y COMPRESOR ==================== -->
       <section id="tab-compress" class="tab-view">
-        <div class="section-header">
-          <div>
-            <h2>Comprimir carpetas</h2>
-            <p class="muted">
-              Selecciona una o varias carpetas desde el explorador de archivos. Sus fotos y vídeos se
-              comprimirán y convertirán directamente dentro de ellas, manteniendo la resolución original.
-            </p>
+        <!-- Vista A: Selección de archivos/carpetas y opciones -->
+        <div id="compress-setup-view" class="import-subview">
+          <div class="section-header">
+            <div>
+              <h2>Conversor y compresor de archivos</h2>
+              <p class="muted">
+                Convierte fotos y vídeos sueltos o carpetas completas a formatos universales y ligeros directamente en su misma ubicación.
+              </p>
+            </div>
+            <div class="actions-group">
+              <button id="btn-add-compress-files" class="btn btn-surface btn-sm" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+                  <path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/>
+                </svg>
+                Añadir archivos…
+              </button>
+              <button id="btn-add-compress-folder" class="btn btn-surface btn-sm" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+                </svg>
+                Añadir carpetas…
+              </button>
+              <button id="btn-clear-compress" class="btn btn-danger btn-sm" type="button" disabled>Vaciar lista</button>
+            </div>
           </div>
-          <div class="actions-group">
-            <button id="btn-add-compress-folder" class="btn btn-primary" type="button">Añadir carpeta…</button>
-            <button id="btn-clear-compress" class="btn" type="button" disabled>Vaciar lista</button>
+
+          <!-- Cola de archivos y carpetas -->
+          <div class="panel queue-box">
+            <div class="queue-box-head">
+              <span class="queue-box-title">Cola de conversión</span>
+              <span id="compress-queue-meta" class="muted">0 elementos · 0 B</span>
+            </div>
+            <div id="compress-folders-list" class="queue-items-scroll">
+              <div class="empty-state compact-empty">
+                Pulsa «Añadir archivos…» o «Añadir carpetas…» para seleccionar desde el explorador.
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div id="compress-folders-list" class="folder-queue">
-          <div class="empty-state">Pulsa «Añadir carpeta…» para elegir una o varias carpetas.</div>
-        </div>
-
-        <div class="panel form-grid">
-          <div class="form-row">
-            <label>Fotos</label>
-            <div class="inline-controls">
-              <select id="cmp-img-fmt" class="select">
+          <!-- Opciones de formato y calidad (cuadrícula 2×2 con slider de calidad JPG) -->
+          <div class="panel compress-options-grid">
+            <div class="opt-field">
+              <label for="cmp-img-fmt">Formato de fotos</label>
+              <select id="cmp-img-fmt" class="select full-width">
                 <option value="jpg">JPG optimizado</option>
                 <option value="webp">WebP</option>
                 <option value="png">PNG</option>
                 <option value="original">Sin recomprimir</option>
               </select>
-              <span class="muted">Calidad JPG</span>
-              <input id="cmp-jpg-q" type="number" min="30" max="100" value="84" class="input input-num" />
             </div>
-          </div>
-          <div class="form-row">
-            <label>Vídeos</label>
-            <div class="inline-controls">
-              <select id="cmp-vid-fmt" class="select">
-                <option value="mp4">MP4 universal (H.264 + AAC)</option>
+            <div class="opt-field">
+              <label for="cmp-jpg-q">Calidad JPG</label>
+              <div class="slider-row">
+                <input id="cmp-jpg-q" type="range" min="30" max="100" value="84" class="range-slider" />
+                <span id="cmp-jpg-q-label" class="range-value mono">84%</span>
+              </div>
+            </div>
+            <div class="opt-field">
+              <label for="cmp-vid-fmt">Formato de vídeo</label>
+              <select id="cmp-vid-fmt" class="select full-width">
+                <option value="mp4">MP4 universal H.264 + AAC</option>
                 <option value="mov">MOV (H.264 + AAC)</option>
                 <option value="mkv">MKV (H.264 + AAC)</option>
                 <option value="webm">WebM (VP9 + Opus)</option>
                 <option value="original">Sin recomprimir</option>
               </select>
-              <select id="cmp-vid-preset" class="select">
+            </div>
+            <div class="opt-field">
+              <label for="cmp-vid-preset">Preset de compresión vídeo</label>
+              <select id="cmp-vid-preset" class="select full-width">
                 <option value="high">Alta calidad (CRF 19)</option>
-                <option value="balanced" selected>Equilibrada (CRF 22)</option>
+                <option value="balanced" selected>Equilibrado (CRF 22 · recomendado)</option>
                 <option value="compact">Máximo ahorro (CRF 26)</option>
               </select>
             </div>
           </div>
+
+          <footer class="bottom-bar">
+            <span id="compress-status" class="muted">No hay archivos ni carpetas seleccionados.</span>
+            <div class="bottom-actions">
+              <button id="btn-start-compress" class="btn btn-primary" type="button" disabled>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                  <polygon points="6 4 20 12 6 20 6 4"/>
+                </svg>
+                Comprimir y convertir
+              </button>
+            </div>
+          </footer>
         </div>
 
-        <div id="compress-progress" class="panel progress-panel hidden">
-          <div class="progress-head">
-            <span id="compress-file">Preparando…</span>
-            <span id="compress-count" class="muted">0 / 0</span>
-          </div>
-          <div class="progress-track">
-            <div id="compress-bar" class="progress-fill" style="width: 0%"></div>
-          </div>
-          <pre id="compress-log" class="log-box"></pre>
-        </div>
+        <!-- Vista B: Progreso de compresión y resumen final (mismo diseño que Transferir) -->
+        <div id="compress-progress-view" class="import-subview hidden">
+          <div id="compress-queue-cards" class="queue-grid"></div>
 
-        <footer class="bottom-bar">
-          <span id="compress-status" class="muted">No hay carpetas seleccionadas.</span>
-          <div class="bottom-actions">
-            <button id="btn-cancel-compress" class="btn btn-danger hidden" type="button">Cancelar</button>
-            <button id="btn-start-compress" class="btn btn-primary" type="button" disabled>Comprimir carpetas</button>
+          <div class="panel transfer-card">
+            <div class="transfer-card-head">
+              <div class="transfer-status-left">
+                <span id="compress-spinner" class="spinner" aria-hidden="true"></span>
+                <span id="compress-file" class="transfer-title">Preparando…</span>
+              </div>
+              <div class="transfer-status-right">
+                <span id="compress-count" class="transfer-counter mono">0 / 0</span>
+                <button id="btn-cancel-compress" class="btn btn-danger btn-sm" type="button">Cancelar</button>
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div id="compress-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+
+            <div class="log-card">
+              <button id="btn-toggle-compress-log" class="log-header" type="button">
+                <span id="compress-log-label">Registro de compresión (0 líneas)</span>
+                <svg id="compress-log-chevron" class="chevron-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
+              <div id="compress-log" class="log-rows"></div>
+            </div>
           </div>
-        </footer>
+
+          <div id="compress-summary-card" class="panel summary-final hidden">
+            <div class="summary-final-head">
+              <span class="summary-check" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>
+                </svg>
+              </span>
+              <span class="summary-final-title">Resumen final</span>
+            </div>
+
+            <div class="stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Archivos procesados</span>
+                <span id="cmp-stat-files" class="stat-value">0 archivos</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Peso original → peso final</span>
+                <span id="cmp-stat-weights" class="stat-value">0 B → 0 B</span>
+              </div>
+              <div class="stat-box stat-highlight">
+                <span class="stat-label">Espacio ahorrado</span>
+                <span id="cmp-stat-saved" class="stat-value stat-green">0 B · 0%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="transfer-spacer"></div>
+
+          <footer class="bottom-bar">
+            <div class="bottom-left"></div>
+            <div class="bottom-actions">
+              <button id="btn-compress-back" class="btn btn-primary hidden" type="button">Volver</button>
+            </div>
+          </footer>
+        </div>
       </section>
 
       <!-- ==================== TAB 3: AJUSTES ==================== -->

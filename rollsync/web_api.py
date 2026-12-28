@@ -40,7 +40,7 @@ from rollsync.organizer import (
     reconcile_groups_with_existing,
     split_group,
 )
-from rollsync.scanner import scan_media_source
+from rollsync.scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, scan_media_source
 from rollsync.sd_detector import find_camera_sd
 from rollsync.sharing.gdrive_api import make_folder_public_and_get_link
 from rollsync.sharing.notifier import (
@@ -581,34 +581,123 @@ class RollSyncApi:
         }
 
     # ------------------------------------------------------------------
-    # Compresor de carpetas in-place (sin drag-and-drop)
+    # Compresor de archivos y carpetas in-place (multi-selección)
     # ------------------------------------------------------------------
-    def pick_compress_folder(self, last_dir: str = "") -> dict[str, Any]:
-        initial = last_dir or self.config.destination_root
-        folder = self._open_folder_dialog(initial)
-        if not folder:
-            return {"cancelled": True}
-        p = Path(folder)
-        scan = scan_media_source(p, ffprobe_path=self.config.ffprobe_path, recursive=True)
-        return {
-            "cancelled": False,
-            "folder": {
+    def _inspect_compress_file(self, p: Path) -> dict[str, Any] | None:
+        ext = p.suffix.lower()
+        try:
+            size_bytes = p.stat().st_size
+        except OSError:
+            return None
+
+        if ext in IMAGE_EXTENSIONS:
+            detail = "Foto"
+            try:
+                with Image.open(p) as img:
+                    detail = f"Foto · {img.width}×{img.height} px"
+            except Exception:
+                pass
+            return {
                 "path": str(p),
                 "name": p.name,
-                "image_count": scan.image_count,
-                "video_count": scan.video_count,
-                "size_label": format_bytes(scan.total_size_bytes),
-            },
-        }
+                "kind": "image",
+                "detail": detail,
+                "image_count": 1,
+                "video_count": 0,
+                "size_bytes": size_bytes,
+                "size_label": format_bytes(size_bytes),
+            }
+
+        if ext in VIDEO_EXTENSIONS:
+            return {
+                "path": str(p),
+                "name": p.name,
+                "kind": "video",
+                "detail": f"Vídeo · {ext.lstrip('.').upper()}",
+                "image_count": 0,
+                "video_count": 1,
+                "size_bytes": size_bytes,
+                "size_label": format_bytes(size_bytes),
+            }
+        return None
+
+    def pick_compress_files(self, last_dir: str = "") -> dict[str, Any]:
+        if self._window is None:
+            return {"cancelled": True}
+        import webview
+
+        initial = last_dir if (last_dir and Path(last_dir).exists()) else (
+            self.config.destination_root if Path(self.config.destination_root).exists() else str(Path.home())
+        )
+        result = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=initial,
+            allow_multiple=True,
+            file_types=(
+                "Fotos y vídeos (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.tif;*.tiff;*.mp4;*.mov;*.avi;*.mts;*.m4v;*.mkv;*.webm;*.3gp)",
+                "Todos (*.*)",
+            ),
+        )
+        if not result:
+            return {"cancelled": True}
+
+        items: list[dict[str, Any]] = []
+        for raw in result:
+            info = self._inspect_compress_file(Path(raw))
+            if info is not None:
+                items.append(info)
+        return {"cancelled": False, "items": items}
+
+    def pick_compress_folders(self, last_dir: str = "") -> dict[str, Any]:
+        if self._window is None:
+            return {"cancelled": True}
+        import webview
+
+        initial = last_dir if (last_dir and Path(last_dir).exists()) else (
+            self.config.destination_root if Path(self.config.destination_root).exists() else str(Path.home())
+        )
+        result = self._window.create_file_dialog(
+            webview.FileDialog.FOLDER,
+            directory=initial,
+            allow_multiple=True,
+        )
+        if not result:
+            return {"cancelled": True}
+
+        items: list[dict[str, Any]] = []
+        for raw in result:
+            p = Path(raw)
+            if not p.is_dir():
+                continue
+            scan = scan_media_source(p, ffprobe_path=self.config.ffprobe_path, recursive=True)
+            items.append(
+                {
+                    "path": str(p),
+                    "name": p.name,
+                    "kind": "folder",
+                    "detail": f"{scan.image_count} fotos, {scan.video_count} vídeos",
+                    "image_count": scan.image_count,
+                    "video_count": scan.video_count,
+                    "size_bytes": scan.total_size_bytes,
+                    "size_label": format_bytes(scan.total_size_bytes),
+                }
+            )
+        return {"cancelled": False, "items": items}
+
+    def pick_compress_folder(self, last_dir: str = "") -> dict[str, Any]:
+        res = self.pick_compress_folders(last_dir)
+        if res.get("cancelled") or not res.get("items"):
+            return {"cancelled": True}
+        return {"cancelled": False, "folder": res["items"][0]}
 
     def start_compress_folders(
-        self, folder_paths: list[str], options: dict[str, Any]
+        self, target_paths: list[str], options: dict[str, Any]
     ) -> dict[str, Any]:
         if self._compress_running:
             return {"ok": False, "error": "Ya hay una compresión en curso."}
-        folders = [Path(p) for p in folder_paths if p and Path(p).is_dir()]
-        if not folders:
-            return {"ok": False, "error": "Selecciona al menos una carpeta válida."}
+        targets = [Path(p) for p in target_paths if p and Path(p).exists()]
+        if not targets:
+            return {"ok": False, "error": "Selecciona al menos un archivo o carpeta válida."}
 
         settings = CompressionSettings(
             image_format=ImageOutputFormat(options.get("image_format", self.config.image_format)),
@@ -620,13 +709,70 @@ class RollSyncApi:
             ffprobe_path=self.config.ffprobe_path,
         )
 
+        # Construir cola por elemento seleccionado
+        queue_items: list[dict[str, Any]] = []
+        total_planned_files = 0
+        for t in targets:
+            if t.is_dir():
+                sc = scan_media_source(t, ffprobe_path=self.config.ffprobe_path, recursive=True)
+                count = len(sc.media_files)
+                total_planned_files += count
+                queue_items.append(
+                    {
+                        "key": str(t),
+                        "title": t.name or str(t),
+                        "kind": "folder",
+                        "total": count,
+                        "subtitle": f"{sc.image_count} fotos, {sc.video_count} vídeos",
+                        "done": 0,
+                    }
+                )
+            elif t.is_file():
+                total_planned_files += 1
+                kind = "image" if t.suffix.lower() in IMAGE_EXTENSIONS else "video"
+                queue_items.append(
+                    {
+                        "key": str(t),
+                        "title": t.name,
+                        "kind": kind,
+                        "total": 1,
+                        "subtitle": "Foto" if kind == "image" else "Vídeo",
+                        "done": 0,
+                    }
+                )
+
         self._compress_cancel.clear()
         self._compress_running = True
+
+        def _on_outcome(outcome, item_key: str) -> None:
+            if outcome.status == "ok":
+                delta = outcome.original_bytes - outcome.output_bytes
+                pct = (delta / outcome.original_bytes * 100.0) if outcome.original_bytes > 0 else 0.0
+                pct_txt = f"-{pct:.0f}%" if pct >= 0 else f"+{abs(pct):.0f}%"
+                self._emit(
+                    "compress:entry",
+                    {
+                        "key": item_key,
+                        "kind": "ok",
+                        "left": f"OK: {outcome.source.name} → {pct_txt}",
+                        "right": f"{format_bytes(outcome.original_bytes)} → {format_bytes(outcome.output_bytes)}",
+                    },
+                )
+            else:
+                self._emit(
+                    "compress:entry",
+                    {
+                        "key": item_key,
+                        "kind": "error",
+                        "left": f"ERROR: {outcome.source.name} ({outcome.message})",
+                        "right": "",
+                    },
+                )
 
         def _worker() -> None:
             try:
                 summary = compress_folders_in_place(
-                    folders,
+                    targets,
                     settings,
                     ffprobe_path=self.config.ffprobe_path,
                     file_progress_cb=lambda idx, total, name, frac: self._emit(
@@ -635,10 +781,10 @@ class RollSyncApi:
                             "idx": idx,
                             "total": total,
                             "filename": name,
-                            "percent": round((((idx - 1) + frac) / max(1, total)) * 100, 1),
+                            "percent": round((idx / max(1, total)) * 100, 1) if frac >= 1.0 else round((((idx - 1) + frac) / max(1, total)) * 100, 1),
                         },
                     ),
-                    log_cb=lambda msg: self._emit("compress:log", {"message": msg}),
+                    file_outcome_cb=_on_outcome,
                     cancel_check=self._compress_cancel.is_set,
                 )
                 self._emit("compress:done", {"summary": self._serialize_summary(summary)})
@@ -646,7 +792,7 @@ class RollSyncApi:
                 self._compress_running = False
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"ok": True}
+        return {"ok": True, "queue": queue_items, "total_files": total_planned_files}
 
     def cancel_compress(self) -> bool:
         self._compress_cancel.set()

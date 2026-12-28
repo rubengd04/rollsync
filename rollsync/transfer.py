@@ -19,7 +19,13 @@ from rollsync.models import (
     PlannedFolder,
     TransferSummary,
 )
-from rollsync.scanner import scan_media_source
+from rollsync.scanner import (
+    IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    extract_image_capture_date,
+    extract_video_capture_date,
+    scan_media_source,
+)
 from rollsync.utils import default_worker_counts
 
 
@@ -328,28 +334,52 @@ def compress_folders_in_place(
     cancel_check: Callable[[], bool] | None = None,
     max_workers: int | None = None,
 ) -> TransferSummary:
-    """Comprime y convierte en paralelo directamente dentro de las mismas carpetas."""
+    """Comprime y convierte en paralelo archivos sueltos y/o carpetas dentro de su misma ubicación."""
     summary = TransferSummary()
-    all_files: list[MediaFile] = []
+    all_items: list[tuple[MediaFile, str]] = []
     seen_paths: set[Path] = set()
 
-    for folder in folders:
-        if not folder.is_dir():
-            summary.errors.append(f"Carpeta no encontrada: {folder}")
-            continue
-        scan = scan_media_source(folder, ffprobe_path=ffprobe_path, recursive=True)
-        for err in scan.errors:
-            summary.errors.append(err)
-        for mf in scan.media_files:
-            resolved = mf.path.resolve()
-            if resolved not in seen_paths:
-                seen_paths.add(resolved)
-                all_files.append(mf)
+    for target in folders:
+        if target.is_dir():
+            scan = scan_media_source(target, ffprobe_path=ffprobe_path, recursive=True)
+            for err in scan.errors:
+                summary.errors.append(err)
+            for mf in scan.media_files:
+                resolved = mf.path.resolve()
+                if resolved not in seen_paths:
+                    seen_paths.add(resolved)
+                    all_items.append((mf, str(target)))
+        elif target.is_file():
+            resolved = target.resolve()
+            if resolved in seen_paths:
+                continue
+            ext = target.suffix.lower()
+            if ext in IMAGE_EXTENSIONS:
+                media_type = MediaType.IMAGE
+                captured_at, src = extract_image_capture_date(target)
+            elif ext in VIDEO_EXTENSIONS:
+                media_type = MediaType.VIDEO
+                captured_at, src = extract_video_capture_date(target, ffprobe_path=ffprobe_path)
+            else:
+                summary.errors.append(f"Formato no compatible: {target.name}")
+                continue
+            seen_paths.add(resolved)
+            mf = MediaFile(
+                path=target,
+                media_type=media_type,
+                size_bytes=target.stat().st_size,
+                captured_at=captured_at,
+                extension=ext,
+                date_source=src,
+            )
+            all_items.append((mf, str(target)))
+        else:
+            summary.errors.append(f"Ruta no encontrada: {target}")
 
-    total_files = len(all_files)
+    total_files = len(all_items)
     if total_files == 0:
         if log_cb:
-            log_cb("No se encontraron fotos ni vídeos compatibles en las carpetas seleccionadas.")
+            log_cb("No se encontraron fotos ni vídeos compatibles en la selección.")
         return summary
 
     if cancel_check and cancel_check():
@@ -364,7 +394,7 @@ def compress_folders_in_place(
     lock = threading.Lock()
     completed = 0
 
-    def _compress_one(mf: MediaFile) -> None:
+    def _compress_one(mf: MediaFile, item_key: str) -> None:
         nonlocal completed
         if cancel_check and cancel_check():
             with lock:
@@ -411,15 +441,16 @@ def compress_folders_in_place(
             with lock:
                 completed += 1
                 cur = completed
-                summary.outcomes.append(
-                    FileTransferOutcome(
-                        source=mf.path,
-                        destination=dest_path,
-                        original_bytes=orig_b,
-                        output_bytes=out_b,
-                        status="ok",
-                    )
+                outcome = FileTransferOutcome(
+                    source=mf.path,
+                    destination=dest_path,
+                    original_bytes=orig_b,
+                    output_bytes=out_b,
+                    status="ok",
                 )
+                summary.outcomes.append(outcome)
+                if file_outcome_cb:
+                    file_outcome_cb(outcome, item_key)
                 if log_cb:
                     ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
                     log_cb(f"OK: {mf.path.parent.name}\\{dest_path.name} ({ratio:+.0f}%)")
@@ -447,20 +478,20 @@ def compress_folders_in_place(
                 )
                 summary.outcomes.append(outcome)
                 if file_outcome_cb:
-                    file_outcome_cb(outcome, pf.group.group_id)
+                    file_outcome_cb(outcome, item_key)
                 if log_cb:
                     log_cb(err_msg)
                 if file_progress_cb:
                     file_progress_cb(cur, total_files, mf.name, 1.0)
 
     if pool_size == 1 or total_files == 1:
-        for mf in all_files:
-            _compress_one(mf)
+        for mf, item_key in all_items:
+            _compress_one(mf, item_key)
             if summary.cancelled:
                 break
     else:
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            futures = [pool.submit(_compress_one, mf) for mf in all_files]
+            futures = [pool.submit(_compress_one, mf, item_key) for mf, item_key in all_items]
             for fut in as_completed(futures):
                 fut.result()
 

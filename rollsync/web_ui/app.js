@@ -8,7 +8,10 @@ const state = {
   transferQueue: [],
   transferEntries: [],
   logExpanded: false,
-  compressFolders: [],
+  compressItems: [],
+  compressQueue: [],
+  compressEntries: [],
+  compressLogExpanded: false,
   shareLink: "",
   shareMessage: "",
   confirmResolver: null,
@@ -378,29 +381,66 @@ function updateSelectionActions() {
 }
 
 /* ==================== COMPRESSOR TAB ==================== */
+function iconForKind(kind) {
+  if (kind === "video") {
+    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>`;
+  }
+  if (kind === "image") {
+    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>`;
+  }
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>`;
+}
+
+function formatPhotoVideoCount(imgs, vids) {
+  const parts = [];
+  if (imgs > 0) parts.push(`${imgs} ${imgs === 1 ? "foto" : "fotos"}`);
+  if (vids > 0) parts.push(`${vids} ${vids === 1 ? "vídeo" : "vídeos"}`);
+  return parts.length ? parts.join(", ") : "0 fotos, 0 vídeos";
+}
+
 function renderCompressList() {
   const list = $("compress-folders-list");
-  if (state.compressFolders.length === 0) {
-    list.innerHTML = `<div class="empty-state">Pulsa «Añadir carpeta…» para elegir una o varias carpetas.</div>`;
+  const meta = $("compress-queue-meta");
+  const totalBytes = state.compressItems.reduce((acc, item) => acc + (item.size_bytes || 0), 0);
+  const totalImgs = state.compressItems.reduce((acc, item) => acc + (item.image_count || 0), 0);
+  const totalVids = state.compressItems.reduce((acc, item) => acc + (item.video_count || 0), 0);
+
+  if (state.compressItems.length === 0) {
+    list.innerHTML = `<div class="empty-state compact-empty">Pulsa «Añadir archivos…» o «Añadir carpetas…» para seleccionar desde el explorador.</div>`;
+    meta.textContent = "0 elementos · 0 B";
     $("btn-clear-compress").disabled = true;
     $("btn-start-compress").disabled = true;
-    $("compress-status").textContent = "No hay carpetas seleccionadas.";
+    $("compress-status").textContent = "No hay archivos ni carpetas seleccionados.";
     return;
   }
 
+  const elWord = state.compressItems.length === 1 ? "elemento" : "elementos";
+  meta.textContent = `${state.compressItems.length} ${elWord} en cola · ${formatBytesJs(totalBytes)}`;
+
   list.innerHTML = "";
-  state.compressFolders.forEach((f, idx) => {
+  state.compressItems.forEach((item, idx) => {
     const row = document.createElement("div");
-    row.className = "folder-item";
+    row.className = "queue-item-row";
+    const displayName = item.kind === "folder" ? item.path : item.name;
+    const detail = item.kind === "folder"
+      ? formatPhotoVideoCount(item.image_count, item.video_count)
+      : item.detail;
+
     row.innerHTML = `
-      <div>
-        <div class="folder-item-path">${escapeHtml(f.path)}</div>
-        <div class="muted">${f.image_count} fotos, ${f.video_count} vídeos · ${f.size_label}</div>
+      <div class="queue-item-left">
+        <span class="kind-icon ${item.kind}">${iconForKind(item.kind)}</span>
+        <div class="queue-item-text">
+          <span class="queue-item-name" title="${escapeHtml(item.path)}">${escapeHtml(displayName)}</span>
+          <span class="queue-item-detail">${escapeHtml(detail)}</span>
+        </div>
       </div>
-      <button class="btn btn-sm" type="button">Quitar</button>
+      <div class="queue-item-right">
+        <span class="queue-item-size">${escapeHtml(item.size_label)}</span>
+        <button class="btn-icon" type="button" title="Quitar">✕</button>
+      </div>
     `;
     row.querySelector("button").addEventListener("click", () => {
-      state.compressFolders.splice(idx, 1);
+      state.compressItems.splice(idx, 1);
       renderCompressList();
     });
     list.appendChild(row);
@@ -408,7 +448,107 @@ function renderCompressList() {
 
   $("btn-clear-compress").disabled = false;
   $("btn-start-compress").disabled = false;
-  $("compress-status").textContent = `${state.compressFolders.length} carpeta(s) seleccionada(s).`;
+  $("compress-status").innerHTML =
+    `Total: <strong>${formatPhotoVideoCount(totalImgs, totalVids)}</strong> · ${formatBytesJs(totalBytes)}`;
+}
+
+function addUniqueCompressItems(newItems) {
+  for (const item of newItems || []) {
+    const exists = state.compressItems.some(
+      (existing) => existing.path.toLowerCase() === item.path.toLowerCase()
+    );
+    if (!exists) {
+      state.compressItems.push(item);
+    }
+  }
+  renderCompressList();
+}
+
+function renderCompressQueueCards() {
+  const container = $("compress-queue-cards");
+  container.innerHTML = "";
+  for (const item of state.compressQueue) {
+    const card = document.createElement("div");
+    card.className = "queue-card";
+
+    let statusText = "pendiente en cola";
+    let pillHtml = `<span class="pill pill-neutral">En cola</span>`;
+    if (item.status === "running") {
+      statusText = "en curso";
+      pillHtml = `<span class="pill pill-accent">Comprimiendo…</span>`;
+    } else if (item.status === "done") {
+      statusText = "completado";
+      pillHtml = `<span class="pill pill-ok">Completado</span>`;
+    }
+
+    card.innerHTML = `
+      <div class="queue-thumb"><span class="kind-icon ${item.kind}">${iconForKind(item.kind)}</span></div>
+      <div class="queue-info">
+        <div class="queue-title">${escapeHtml(item.title)}</div>
+        <div class="queue-sub">${escapeHtml(item.subtitle)} · ${statusText}</div>
+      </div>
+      ${pillHtml}
+    `;
+    container.appendChild(card);
+  }
+}
+
+function renderCompressLog() {
+  const box = $("compress-log");
+  const total = state.compressEntries.length;
+  const shown = state.compressLogExpanded ? state.compressEntries : state.compressEntries.slice(-4);
+  const label = $("compress-log-label");
+  if (state.compressLogExpanded) {
+    label.textContent = `Registro de compresión (${total} líneas)`;
+  } else {
+    label.textContent =
+      total <= 4
+        ? `Registro de compresión (${total} ${total === 1 ? "línea" : "líneas"})`
+        : `Registro de compresión (4 últimas líneas de ${total})`;
+  }
+  $("compress-log-chevron").classList.toggle("expanded", state.compressLogExpanded);
+
+  box.innerHTML = "";
+  for (const entry of shown) {
+    const row = document.createElement("div");
+    row.className = `log-row ${entry.kind || "ok"}`;
+    row.innerHTML = `
+      <span class="log-left">${escapeHtml(entry.left)}</span>
+      <span class="log-right">${escapeHtml(entry.right || "")}</span>
+    `;
+    box.appendChild(row);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function showCompressProgressView(queue, totalFiles) {
+  state.compressQueue = queue.map((q, idx) => ({
+    ...q,
+    done: 0,
+    status: idx === 0 ? "running" : "pending",
+  }));
+  state.compressEntries = [];
+  state.compressLogExpanded = false;
+
+  $("compress-setup-view").classList.add("hidden");
+  $("compress-progress-view").classList.remove("hidden");
+  $("compress-spinner").classList.remove("hidden");
+  $("compress-file").textContent = "Iniciando…";
+  $("compress-count").textContent = `0 / ${totalFiles}`;
+  $("compress-bar").style.width = "0%";
+  $("btn-cancel-compress").classList.remove("hidden");
+  $("btn-cancel-compress").disabled = false;
+  $("compress-summary-card").classList.add("hidden");
+  $("btn-compress-back").classList.add("hidden");
+
+  renderCompressQueueCards();
+  renderCompressLog();
+}
+
+function hideCompressProgressView() {
+  $("compress-progress-view").classList.add("hidden");
+  $("compress-setup-view").classList.remove("hidden");
+  renderCompressList();
 }
 
 /* ==================== SETTINGS TAB ==================== */
@@ -432,6 +572,7 @@ function populateSettings(cfg, taskRegistered) {
 
   $("cmp-img-fmt").value = cfg.image_format || "jpg";
   $("cmp-jpg-q").value = cfg.jpeg_quality ?? 84;
+  $("cmp-jpg-q-label").textContent = `${cfg.jpeg_quality ?? 84}%`;
   $("cmp-vid-fmt").value = cfg.video_format || "mp4";
   $("cmp-vid-preset").value = cfg.video_preset || "balanced";
 
@@ -613,24 +754,38 @@ window.__rollsyncEvent = (type, payload) => {
     $("compress-file").textContent = `Comprimiendo: ${payload.filename}`;
     $("compress-count").textContent = `${payload.idx} / ${payload.total}`;
     $("compress-bar").style.width = `${payload.percent}%`;
-  } else if (type === "compress:log") {
-    const log = $("compress-log");
-    log.textContent += (log.textContent ? "\n" : "") + payload.message;
-    log.scrollTop = log.scrollHeight;
+  } else if (type === "compress:entry") {
+    state.compressEntries.push(payload);
+    if (payload.key) {
+      const q = state.compressQueue.find((item) => item.key === payload.key);
+      if (q) {
+        q.done += 1;
+        q.status = q.done >= q.total ? "done" : "running";
+        renderCompressQueueCards();
+      }
+    }
+    renderCompressLog();
   } else if (type === "compress:done") {
     const s = payload.summary;
+    $("compress-spinner").classList.add("hidden");
     $("btn-cancel-compress").classList.add("hidden");
-    $("btn-start-compress").disabled = false;
-    $("btn-add-compress-folder").disabled = false;
-    $("compress-bar").style.width = s.cancelled ? $("compress-bar").style.width : "100%";
-    $("compress-file").textContent = s.cancelled
-      ? "Compresión cancelada."
-      : `Hecho: ${s.processed_count} comprimidos · Ahorrado ${s.saved_label} (${s.saved_percent}%)`;
-    showToast(
-      s.cancelled
-        ? "Compresión cancelada"
-        : `Compresión completada · Ahorrado ${s.saved_label} (${s.saved_percent}%)`
-    );
+    $("btn-compress-back").classList.remove("hidden");
+
+    if (!s.cancelled) {
+      $("compress-bar").style.width = "100%";
+      $("compress-file").textContent = "Compresión completada";
+      state.compressQueue.forEach((q) => { q.status = "done"; });
+      renderCompressQueueCards();
+
+      $("cmp-stat-files").textContent = `${s.processed_count} ${s.processed_count === 1 ? "archivo" : "archivos"}`;
+      $("cmp-stat-weights").textContent = `${s.original_label} → ${s.output_label}`;
+      const pctTxt = s.saved_percent >= 0 ? `-${s.saved_percent}%` : `+${Math.abs(s.saved_percent)}%`;
+      $("cmp-stat-saved").textContent = `${s.saved_label} · ${pctTxt}`;
+      $("compress-summary-card").classList.remove("hidden");
+    } else {
+      $("compress-file").textContent = "Compresión cancelada";
+      showToast("Compresión cancelada");
+    }
   }
 };
 
@@ -750,43 +905,44 @@ function bindEvents() {
   });
 
   /* Compressor */
+  $("cmp-jpg-q").addEventListener("input", (e) => {
+    $("cmp-jpg-q-label").textContent = `${e.target.value}%`;
+  });
+
+  $("btn-add-compress-files").addEventListener("click", async () => {
+    const last = state.compressItems.length ? state.compressItems[state.compressItems.length - 1].path : "";
+    const res = await api().pick_compress_files(last);
+    if (!res.cancelled) addUniqueCompressItems(res.items);
+  });
+
   $("btn-add-compress-folder").addEventListener("click", async () => {
-    const last = state.compressFolders.length
-      ? state.compressFolders[state.compressFolders.length - 1].path
-      : "";
-    const res = await api().pick_compress_folder(last);
-    if (!res.cancelled && res.folder) {
-      if (!state.compressFolders.some((f) => f.path.toLowerCase() === res.folder.path.toLowerCase())) {
-        state.compressFolders.push(res.folder);
-        renderCompressList();
-      }
-    }
+    const last = state.compressItems.length ? state.compressItems[state.compressItems.length - 1].path : "";
+    const res = await api().pick_compress_folders(last);
+    if (!res.cancelled) addUniqueCompressItems(res.items);
   });
 
   $("btn-clear-compress").addEventListener("click", () => {
-    state.compressFolders = [];
+    state.compressItems = [];
     renderCompressList();
+  });
+
+  $("btn-compress-back").addEventListener("click", hideCompressProgressView);
+  $("btn-toggle-compress-log").addEventListener("click", () => {
+    state.compressLogExpanded = !state.compressLogExpanded;
+    renderCompressLog();
   });
 
   $("btn-start-compress").addEventListener("click", async () => {
     const ok = await askConfirm(
-      "Comprimir carpetas",
-      `Se comprimirán y convertirán los archivos dentro de ${state.compressFolders.length} carpeta(s), ` +
-        "reemplazando cada original solo tras verificar la nueva versión.",
+      "Comprimir y convertir",
+      `Se procesarán los elementos seleccionados (${state.compressItems.length}) dentro de su misma carpeta, ` +
+        "sustituyendo cada original solo tras verificar la nueva versión.",
       "Comprimir ahora"
     );
     if (!ok) return;
 
-    $("compress-progress").classList.remove("hidden");
-    $("compress-log").textContent = "";
-    $("compress-bar").style.width = "0%";
-    $("compress-file").textContent = "Iniciando…";
-    $("btn-start-compress").disabled = true;
-    $("btn-add-compress-folder").disabled = true;
-    $("btn-cancel-compress").classList.remove("hidden");
-
     const res = await api().start_compress_folders(
-      state.compressFolders.map((f) => f.path),
+      state.compressItems.map((item) => item.path),
       {
         image_format: $("cmp-img-fmt").value,
         jpeg_quality: Number($("cmp-jpg-q").value),
@@ -795,14 +951,14 @@ function bindEvents() {
       }
     );
     if (!res.ok) {
-      $("btn-cancel-compress").classList.add("hidden");
-      $("btn-start-compress").disabled = false;
-      $("btn-add-compress-folder").disabled = false;
       showToast(res.error || "No se pudo iniciar la compresión");
+      return;
     }
+    showCompressProgressView(res.queue || [], res.total_files || 0);
   });
 
   $("btn-cancel-compress").addEventListener("click", () => {
+    $("btn-cancel-compress").disabled = true;
     api().cancel_compress();
     showToast("Cancelando…");
   });
