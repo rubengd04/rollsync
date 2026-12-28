@@ -14,6 +14,18 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const api = () => window.pywebview.api;
 
+function formatBytesJs(numBytes) {
+  let val = Math.max(0, Number(numBytes) || 0);
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  for (const unit of units) {
+    if (val < 1024 || unit === "TB") {
+      return unit === "B" ? `${Math.round(val)} B` : `${val.toFixed(1).replace(".", ",")} ${unit}`;
+    }
+    val /= 1024;
+  }
+  return `${numBytes} B`;
+}
+
 /* ==================== TOAST & CONFIRM MODAL ==================== */
 let toastTimer = null;
 function showToast(msg, ms = 3200) {
@@ -64,40 +76,34 @@ function switchSubTab(subName) {
   );
 }
 
-/* ==================== RENDERING ==================== */
+/* ==================== HEADER & DEST ==================== */
 function renderHeader() {
   const badge = $("sd-badge");
   if (state.sd) {
-    badge.textContent = `● ${state.sd.display_name} · ${state.sd.used_label} usados`;
-    badge.className = "pill pill-ok";
+    badge.textContent = `● ${state.sd.display_name}`;
+    badge.className = "pill pill-ok sd-pill";
+    badge.disabled = false;
+    badge.title = `Abrir ${state.sd.display_name} en el Explorador`;
   } else if (state.scan && state.scan.source_root && !state.scan.source_is_sd) {
     const name = state.scan.source_root.split("\\").pop() || state.scan.source_root;
-    badge.textContent = `Carpeta: ${name}`;
-    badge.className = "pill pill-warn";
+    badge.textContent = `● ${name}`;
+    badge.className = "pill pill-warn sd-pill";
+    badge.disabled = false;
+    badge.title = `Abrir ${state.scan.source_root} en el Explorador`;
   } else {
     badge.textContent = "SD no detectada";
-    badge.className = "pill pill-neutral";
+    badge.className = "pill pill-neutral sd-pill";
+    badge.disabled = true;
+    badge.title = "No hay tarjeta SD conectada";
   }
 }
 
-function renderActivePills() {
-  const cfg = state.config;
-  if (!cfg) return;
-  $("input-dest").value = cfg.destination_root || "";
-
-  const pComp = $("pill-compress");
-  if (cfg.auto_compress_on_import) {
-    pComp.textContent = `Compresión auto: ${cfg.compression_summary}`;
-    pComp.className = "pill pill-ok";
-  } else {
-    pComp.textContent = "Compresión auto: Desactivada";
-    pComp.className = "pill pill-neutral";
-  }
-
-  $("pill-cutoff").textContent = `Corte: ${cfg.cutoff_hour > 0 ? `${cfg.cutoff_hour} h` : "No"}`;
-  $("pill-clear").textContent = `Vaciar SD: ${cfg.clear_sd_after_transfer ? "Sí" : "No"}`;
+function renderDestStrip() {
+  if (!state.config) return;
+  $("dest-path-text").textContent = state.config.destination_root || "Sin destino configurado";
 }
 
+/* ==================== IMPORT EVENTS LIST ==================== */
 function renderScanState() {
   const scan = state.scan;
   const list = $("cards-list");
@@ -106,34 +112,36 @@ function renderScanState() {
   updateMergeButton();
 
   if (!scan || !scan.source_root) {
+    list.classList.add("empty-box");
     $("scan-status").textContent = "Conecta tu tarjeta SD o pulsa «Abrir carpeta…» para comenzar.";
     list.innerHTML = `<div class="empty-state"><strong>Ningún origen cargado</strong><span>Inserta la SD de la cámara o selecciona una carpeta del equipo.</span></div>`;
+    $("btn-clean-dups").classList.add("hidden");
     updateSelectionSummary();
     return;
   }
 
   if (scan.groups.length === 0) {
-    const thmNote = scan.thm_count ? ` (${scan.thm_count} miniaturas .THM ignoradas)` : "";
-    $("scan-status").textContent = `No se encontraron fotos ni vídeos en ${scan.source_root}${thmNote}.`;
+    list.classList.add("empty-box");
+    $("scan-status").textContent = `No se encontraron fotos ni vídeos en ${scan.source_root}.`;
     list.innerHTML = `<div class="empty-state"><strong>Tarjeta o carpeta vacía</strong><span>No hay fotos ni vídeos pendientes de importar.</span></div>`;
+    $("btn-clean-dups").classList.add("hidden");
     updateSelectionSummary();
     return;
   }
 
-  const dupNote = scan.complete_count ? ` · ${scan.complete_count} ya en Drive` : "";
-  const thmNote = scan.thm_count ? ` · ${scan.thm_count} .THM para limpiar` : "";
+  list.classList.remove("empty-box");
+  const evWord = scan.groups.length === 1 ? "evento" : "eventos";
   $("scan-status").textContent =
-    `Encontrados ${scan.image_count} fotos y ${scan.video_count} vídeos (${scan.total_size_label}) ` +
-    `en ${scan.groups.length} evento(s)${dupNote}${thmNote}.`;
+    `${scan.image_count} fotos y ${scan.video_count} vídeos (${scan.total_size_label}) en ${scan.groups.length} ${evWord}`;
 
   for (const g of scan.groups) {
-    list.appendChild(createDayCard(g));
+    list.appendChild(createEventRow(g));
     loadThumbnailsAsync(g.group_id);
   }
 
   const cleanBtn = $("btn-clean-dups");
   if (scan.total_backed_up > 0) {
-    cleanBtn.textContent = `Limpiar SD (${scan.total_backed_up} ya en Drive)`;
+    cleanBtn.textContent = `Limpiar SD (${scan.total_backed_up})`;
     cleanBtn.classList.remove("hidden");
   } else {
     cleanBtn.classList.add("hidden");
@@ -145,71 +153,86 @@ function renderScanState() {
   updateSelectionSummary();
 }
 
-function createDayCard(g) {
-  const card = document.createElement("div");
-  card.className = "day-card";
-  card.dataset.groupId = g.group_id;
-
-  const parts = [];
-  if (g.image_count) parts.push(`${g.image_count} fotos`);
-  if (g.video_count) parts.push(`${g.video_count} vídeos`);
-  const countsTxt = `${parts.join(", ") || "0 archivos"} · ${g.size_label}`;
-
-  let matchBadgeHtml = "";
+function buildStatusBadge(g, isSelectedForMerge) {
+  if (isSelectedForMerge) {
+    return `<span class="pill pill-accent">Para agrupar</span>`;
+  }
   if (g.match) {
     if (g.match.is_complete) {
-      matchBadgeHtml = `<span class="pill pill-ok">✓ Ya en Drive (${g.match.matched_files}/${g.match.total_files})</span>`;
-    } else if (g.match.matched_files > 0) {
-      matchBadgeHtml = `<span class="pill pill-warn">Ya existe · ${g.match.new_files} nuevos (${g.match.matched_files} ya copiados)</span>`;
-    } else {
-      matchBadgeHtml = `<span class="pill pill-warn">Carpeta existente en Drive</span>`;
+      return `<span class="pill pill-ok">✓ Ya en Drive (${g.match.matched_files}/${g.match.total_files})</span>`;
     }
+    if (g.match.matched_files > 0) {
+      return `<span class="pill pill-warn">${g.match.new_files} nuevos · ${g.match.matched_files} ya en Drive</span>`;
+    }
+    return `<span class="pill pill-warn">Carpeta existente en Drive</span>`;
   }
+  return `<span class="pill pill-neutral">Carpeta nueva</span>`;
+}
+
+function createEventRow(g) {
+  const row = document.createElement("div");
+  row.className = "event-row";
+  row.dataset.groupId = g.group_id;
+  row.title = "Haz clic en la fila para seleccionarla y agrupar varios días";
+
+  const parts = [];
+  parts.push(`${g.image_count} fotos`);
+  parts.push(`${g.video_count} vídeos`);
+  const countsTxt = `${parts.join(", ")} · ${g.size_label}`;
 
   let deleteBtnHtml = "";
   if (g.match && g.match.matched_files > 0) {
     const lbl = g.match.is_complete
       ? `Borrar de la SD (${g.match.matched_files})`
-      : `Borrar ya copiadas (${g.match.matched_files})`;
-    deleteBtnHtml = `<button class="btn btn-sm btn-danger btn-del-dup">${lbl}</button>`;
+      : `Borrar copiadas (${g.match.matched_files})`;
+    deleteBtnHtml = `<button class="btn btn-sm btn-danger btn-del-dup" type="button">${lbl}</button>`;
   }
 
-  const splitBtnHtml = g.is_multi_day
-    ? `<button class="btn btn-sm btn-split">Desagrupar</button>`
+  // En carpetas ya existentes en Drive no mostramos la ruta redundante; en nuevas sí
+  const showPreviewPath = !g.match;
+  const previewPathHtml = showPreviewPath
+    ? `<span>·</span><span class="row-preview-path">→ ${escapeHtml(g.preview_rel)}</span>`
     : "";
 
-  const previewNote = g.match && g.match.is_complete && g.name.trim() === g.match.event_name
-    ? "  [completa — omitida por defecto]"
-    : g.preview_exists
-      ? "  [se combinará con la carpeta existente]"
-      : "  [carpeta nueva]";
+  const nameEmptyCls = g.name.trim() ? "" : " is-empty";
 
-  card.innerHTML = `
-    <div class="card-checks">
-      <label class="check-label"><input type="checkbox" class="chk-inc" ${g.included ? "checked" : ""}/> Importar</label>
-      <label class="check-label"><input type="checkbox" class="chk-sel"/> Agrupar</label>
+  row.innerHTML = `
+    <div class="row-check">
+      <input type="checkbox" class="chk-inc" ${g.included ? "checked" : ""} title="Incluir al importar" />
     </div>
-    <div class="card-thumbs" id="thumbs-${CSS.escape(g.group_id)}">
-      <div class="thumb-slot">…</div>
-      <div class="thumb-slot">…</div>
-      <div class="thumb-slot">…</div>
+
+    <div class="thumb-stack" id="thumbs-${CSS.escape(g.group_id)}">
+      <div class="stack-card card-back"></div>
+      <div class="stack-card card-mid"></div>
+      <div class="stack-card card-front">…</div>
     </div>
-    <div class="card-body">
-      <div class="card-top">
-        <span class="card-date">${g.year} · ${g.date_title}</span>
-        <span class="muted">${countsTxt}</span>
-        ${matchBadgeHtml}
-        <div class="card-top-right">
-          ${deleteBtnHtml}
-          ${splitBtnHtml}
-        </div>
+
+    <div class="row-main">
+      <div class="row-line-1">
+        <span class="row-date">${g.year} · ${g.date_title}</span>
+        <input
+          type="text"
+          class="row-name-input${nameEmptyCls}"
+          value="${escapeHtml(g.name)}"
+          placeholder="Añadir nombre opcional…"
+        />
+        <span class="badge-slot">${buildStatusBadge(g, false)}</span>
       </div>
-      <input type="text" class="input card-name-input" value="${escapeHtml(g.name)}" placeholder="Nombre opcional del día o evento (ej. Paellas diciembre)" />
-      <div class="card-preview">→ ${escapeHtml(g.preview_rel)}${previewNote}</div>
+      <div class="row-line-2">
+        <span>${countsTxt}</span>
+        ${previewPathHtml}
+      </div>
+    </div>
+
+    <div class="row-actions">
+      ${deleteBtnHtml}
     </div>
   `;
 
-  card.querySelector(".chk-inc").addEventListener("change", async (e) => {
+  // Checkbox Importar
+  const chkInc = row.querySelector(".chk-inc");
+  chkInc.addEventListener("click", (e) => e.stopPropagation());
+  chkInc.addEventListener("change", async (e) => {
     const updated = await api().set_group_included(g.group_id, e.target.checked);
     if (updated) {
       g.included = updated.included;
@@ -217,44 +240,46 @@ function createDayCard(g) {
     }
   });
 
-  card.querySelector(".chk-sel").addEventListener("change", (e) => {
-    if (e.target.checked) {
-      state.selectedForMerge.add(g.group_id);
-      card.classList.add("selected");
-    } else {
-      state.selectedForMerge.delete(g.group_id);
-      card.classList.remove("selected");
-    }
-    updateMergeButton();
-  });
-
+  // Edición inline de nombre
   let nameTimer = null;
-  const nameInput = card.querySelector(".card-name-input");
-  const previewEl = card.querySelector(".card-preview");
+  const nameInput = row.querySelector(".row-name-input");
+  const previewPathEl = row.querySelector(".row-preview-path");
+  nameInput.addEventListener("click", (e) => e.stopPropagation());
   nameInput.addEventListener("input", () => {
+    nameInput.classList.toggle("is-empty", !nameInput.value.trim());
     clearTimeout(nameTimer);
     nameTimer = setTimeout(async () => {
       const updated = await api().update_group_name(g.group_id, nameInput.value);
       if (updated) {
         g.name = updated.name;
-        const note = updated.preview_exists ? "  [se combinará]" : "  [carpeta nueva]";
-        previewEl.textContent = `→ ${updated.preview_rel}${note}`;
+        g.preview_rel = updated.preview_rel;
+        if (previewPathEl) {
+          previewPathEl.textContent = `→ ${updated.preview_rel}`;
+        }
       }
     }, 150);
   });
 
-  const btnSplit = card.querySelector(".btn-split");
-  if (btnSplit) {
-    btnSplit.addEventListener("click", async () => {
-      const res = await api().split_event_group(g.group_id);
-      state.scan = res.scan;
-      renderScanState();
-    });
-  }
+  // Clic en la fila para seleccionar / deseleccionar para agrupar
+  const badgeSlot = row.querySelector(".badge-slot");
+  row.addEventListener("click", () => {
+    const selected = !state.selectedForMerge.has(g.group_id);
+    if (selected) {
+      state.selectedForMerge.add(g.group_id);
+      row.classList.add("selected-group");
+    } else {
+      state.selectedForMerge.delete(g.group_id);
+      row.classList.remove("selected-group");
+    }
+    badgeSlot.innerHTML = buildStatusBadge(g, selected);
+    updateMergeButton();
+  });
 
-  const btnDel = card.querySelector(".btn-del-dup");
+  // Botón borrar duplicados de la SD
+  const btnDel = row.querySelector(".btn-del-dup");
   if (btnDel) {
-    btnDel.addEventListener("click", async () => {
+    btnDel.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const ok = await askConfirm(
         "Confirmar borrado en la SD",
         `Se borrarán de la SD ${g.match.matched_files} archivo(s) verificados en:\n` +
@@ -275,7 +300,7 @@ function createDayCard(g) {
     });
   }
 
-  return card;
+  return row;
 }
 
 async function loadThumbnailsAsync(groupId) {
@@ -283,22 +308,46 @@ async function loadThumbnailsAsync(groupId) {
     const thumbs = await api().get_group_thumbnails(groupId);
     const container = document.getElementById(`thumbs-${groupId}`);
     if (!container) return;
-    const slots = container.querySelectorAll(".thumb-slot");
-    slots.forEach((slot, idx) => {
-      if (thumbs[idx]) {
-        slot.innerHTML = `<img src="${thumbs[idx].src}" alt="" />` +
-          (thumbs[idx].is_video ? `<span class="thumb-video-badge">MP4</span>` : "");
-      } else {
-        slot.textContent = "";
+
+    const front = container.querySelector(".card-front");
+    const mid = container.querySelector(".card-mid");
+    const back = container.querySelector(".card-back");
+
+    const setCard = (el, item) => {
+      if (!el) return;
+      if (!item) {
+        el.classList.add("hidden");
+        return;
       }
-    });
+      el.classList.remove("hidden");
+      el.innerHTML =
+        `<img src="${item.src}" alt="" />` +
+        (item.is_video ? `<span class="thumb-video-badge">MP4</span>` : "");
+    };
+
+    if (!thumbs || thumbs.length === 0) {
+      front.textContent = "—";
+      mid.classList.add("hidden");
+      back.classList.add("hidden");
+      return;
+    }
+
+    setCard(front, thumbs[0]);
+    setCard(mid, thumbs[1] || null);
+    setCard(back, thumbs[2] || null);
   } catch { /* ignore */ }
 }
 
 function updateMergeButton() {
   const n = state.selectedForMerge.size;
   const btn = $("btn-merge");
-  btn.textContent = `Agrupar seleccionados (${n})`;
+  btn.innerHTML = `
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/>
+      <path d="M6 21V9a9 9 0 0 0 9 9"/>
+    </svg>
+    Agrupar seleccionados (${n})
+  `;
   btn.disabled = n < 2;
 }
 
@@ -306,11 +355,15 @@ function updateSelectionSummary() {
   const groups = (state.scan && state.scan.groups) || [];
   const included = groups.filter((g) => g.included && g.file_count > 0);
   const totalFiles = included.reduce((acc, g) => acc + g.file_count, 0);
+  const totalBytes = included.reduce((acc, g) => acc + (g.size_bytes || 0), 0);
   const summaryEl = $("selection-summary");
   const startBtn = $("btn-start-transfer");
 
   if (totalFiles > 0) {
-    summaryEl.textContent = `Listo: ${totalFiles} archivo(s) en ${included.length} carpeta(s).`;
+    const folderWord = included.length === 1 ? "carpeta" : "carpetas";
+    summaryEl.innerHTML =
+      `Listo para importar: <strong>${totalFiles} archivos</strong> en ` +
+      `<strong>${included.length} ${folderWord}</strong> · ${formatBytesJs(totalBytes)}`;
     startBtn.disabled = false;
   } else if (groups.length > 0) {
     summaryEl.textContent = "Todos los eventos ya están en Drive o están desmarcados.";
@@ -341,7 +394,7 @@ function renderCompressList() {
         <div class="folder-item-path">${escapeHtml(f.path)}</div>
         <div class="muted">${f.image_count} fotos, ${f.video_count} vídeos · ${f.size_label}</div>
       </div>
-      <button class="btn btn-sm">Quitar</button>
+      <button class="btn btn-sm" type="button">Quitar</button>
     `;
     row.querySelector("button").addEventListener("click", () => {
       state.compressFolders.splice(idx, 1);
@@ -374,7 +427,6 @@ function populateSettings(cfg, taskRegistered) {
     $("set-ffmpeg").placeholder = cfg.ffmpeg_detected;
   }
 
-  // Sincronizar también selects del compresor
   $("cmp-img-fmt").value = cfg.image_format || "jpg";
   $("cmp-jpg-q").value = cfg.jpeg_quality ?? 84;
   $("cmp-vid-fmt").value = cfg.video_format || "mp4";
@@ -494,8 +546,11 @@ function bindEvents() {
 
   $("confirm-cancel").addEventListener("click", () => closeConfirm(false));
   $("confirm-ok").addEventListener("click", () => closeConfirm(true));
-  $("btn-goto-settings").addEventListener("click", () => switchMainTab("settings"));
-  $("btn-open-share").addEventListener("click", () => openShareModal(""));
+
+  // Clic en la pill de la SD conectada -> abre directamente la carpeta en el Explorador
+  $("sd-badge").addEventListener("click", () => {
+    api().open_source_folder();
+  });
 
   $("btn-open-source").addEventListener("click", async () => {
     const res = await api().pick_source_folder();
@@ -513,17 +568,9 @@ function bindEvents() {
     if (!res.cancelled) {
       state.config = res.config;
       state.scan = res.scan;
-      renderActivePills();
+      renderDestStrip();
       renderScanState();
     }
-  });
-
-  $("input-dest").addEventListener("change", async (e) => {
-    const res = await api().set_dest_folder(e.target.value);
-    state.config = res.config;
-    state.scan = res.scan;
-    renderActivePills();
-    renderScanState();
   });
 
   $("btn-rescan").addEventListener("click", async () => {
@@ -658,7 +705,7 @@ function bindEvents() {
       state.config = res.config;
       state.scan = res.scan;
       $("set-dest").value = res.config.destination_root;
-      renderActivePills();
+      renderDestStrip();
       renderScanState();
     }
   });
@@ -695,7 +742,7 @@ function bindEvents() {
     if (res.ok) {
       state.config = res.config;
       state.scan = res.scan;
-      renderActivePills();
+      renderDestStrip();
       renderScanState();
       showToast("Ajustes guardados");
     }
@@ -763,7 +810,7 @@ async function init() {
   state.sd = initial.sd;
   state.scan = initial.scan;
   renderHeader();
-  renderActivePills();
+  renderDestStrip();
   renderScanState();
   populateSettings(initial.config, initial.sd_watcher_registered);
 }

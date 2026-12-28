@@ -8,60 +8,97 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Cabecera superior -->
-    <header class="topbar">
-      <div class="brand-group">
-        <div class="brand-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
-            <circle cx="12" cy="13" r="3"/>
-          </svg>
+    <!-- Cabecera de 2 niveles estilo minimalista -->
+    <header class="app-header">
+      <div class="topbar">
+        <div class="brand-group">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+              <circle cx="12" cy="13" r="3"/>
+            </svg>
+          </div>
+          <span class="brand-name">RollSync</span>
+          <button id="sd-badge" class="pill pill-neutral sd-pill" type="button" disabled title="No hay tarjeta SD conectada">
+            SD no detectada
+          </button>
         </div>
-        <span class="brand-name">RollSync</span>
-        <span id="sd-badge" class="pill pill-neutral">SD no detectada</span>
+
+        <div class="header-actions">
+          <button id="btn-open-source" class="btn btn-surface">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+            </svg>
+            Abrir carpeta…
+          </button>
+        </div>
       </div>
 
-      <nav class="main-nav" role="tablist">
-        <button class="nav-tab active" data-tab="import">Importar SD</button>
-        <button class="nav-tab" data-tab="compress">Comprimir carpetas</button>
-        <button class="nav-tab" data-tab="settings">Ajustes</button>
+      <nav class="tab-strip" role="tablist">
+        <button class="nav-tab active" data-tab="import">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="3" width="16" height="18" rx="2"/>
+            <path d="M8 7v4"/><path d="M12 7v4"/><path d="M16 7v4"/>
+          </svg>
+          Importar SD
+        </button>
+        <button class="nav-tab" data-tab="compress">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
+            <path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+          </svg>
+          Conversor
+        </button>
+        <button class="nav-tab" data-tab="settings">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/>
+            <path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/>
+            <path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/>
+          </svg>
+          Ajustes
+        </button>
       </nav>
-
-      <div class="header-actions">
-        <button id="btn-open-source" class="btn btn-ghost">Abrir carpeta…</button>
-        <button id="btn-open-share" class="btn btn-ghost">Compartir Drive…</button>
-      </div>
     </header>
 
     <!-- Contenido principal -->
     <main class="main-content">
       <!-- ==================== TAB 1: IMPORTAR SD ==================== -->
       <section id="tab-import" class="tab-view active">
-        <div class="panel toolbar-panel">
-          <div class="dest-row">
-            <label for="input-dest" class="field-label">Destino</label>
-            <input id="input-dest" type="text" class="input mono" placeholder="G:\Mi unidad\Camarita" />
-            <button id="btn-browse-dest" class="btn">Cambiar…</button>
+        <!-- Barra compacta de destino -->
+        <div class="dest-strip">
+          <div class="dest-info">
+            <svg class="dest-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+            </svg>
+            <span id="dest-path-text" class="dest-path mono">G:\Mi unidad\Camarita</span>
+            <button id="btn-browse-dest" class="btn-link" type="button">Cambiar</button>
           </div>
-          <div class="meta-row">
-            <div class="pills-group">
-              <span id="pill-compress" class="pill pill-ok">Compresión auto</span>
-              <span id="pill-cutoff" class="pill pill-neutral">Corte: 6 h</span>
-              <span id="pill-clear" class="pill pill-neutral">Vaciar SD: Sí</span>
-              <button id="btn-goto-settings" class="btn btn-sm">Ajustes…</button>
-            </div>
-            <div class="actions-group">
-              <button id="btn-merge" class="btn btn-sm" disabled>Agrupar seleccionados (0)</button>
-              <button id="btn-rescan" class="btn btn-sm">Volver a escanear</button>
-            </div>
-          </div>
+
+          <button id="btn-rescan" class="btn btn-surface btn-sm" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/>
+            </svg>
+            Reescanear
+          </button>
         </div>
 
-        <div id="scan-status" class="status-line">
-          Buscando tarjeta SD…
+        <!-- Resumen del escaneo + botón Agrupar -->
+        <div class="summary-bar">
+          <div id="scan-status" class="status-line">Buscando tarjeta SD…</div>
+          <button id="btn-merge" class="btn btn-accent-soft btn-sm" type="button" disabled>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/>
+              <path d="M6 21V9a9 9 0 0 0 9 9"/>
+            </svg>
+            Agrupar seleccionados (0)
+          </button>
         </div>
 
-        <div id="cards-list" class="cards-scroll"></div>
+        <!-- Lista de eventos agrupada en un contenedor limpio -->
+        <div class="events-scroll">
+          <div id="cards-list" class="events-box"></div>
+        </div>
 
         <!-- Panel de progreso de transferencia -->
         <div id="transfer-progress" class="panel progress-panel hidden">
@@ -77,18 +114,25 @@
 
         <!-- Barra inferior fija -->
         <footer class="bottom-bar">
-          <span id="selection-summary" class="muted">Sin archivos seleccionados.</span>
+          <div class="bottom-left">
+            <span id="selection-summary" class="muted">Sin archivos seleccionados.</span>
+            <button id="btn-open-dest" class="btn-link" type="button">Abrir destino</button>
+          </div>
           <div class="bottom-actions">
-            <button id="btn-open-dest" class="btn">Abrir destino</button>
-            <button id="btn-clean-dups" class="btn btn-danger hidden">Limpiar SD</button>
-            <button id="btn-share-last" class="btn hidden">Compartir última carpeta…</button>
-            <button id="btn-cancel-transfer" class="btn btn-danger hidden">Cancelar</button>
-            <button id="btn-start-transfer" class="btn btn-primary" disabled>Procesar y mover</button>
+            <button id="btn-share-last" class="btn btn-sm hidden" type="button">Compartir última…</button>
+            <button id="btn-clean-dups" class="btn btn-danger hidden" type="button">Limpiar SD (0)</button>
+            <button id="btn-cancel-transfer" class="btn btn-danger hidden" type="button">Cancelar</button>
+            <button id="btn-start-transfer" class="btn btn-primary" type="button" disabled>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                <polygon points="6 4 20 12 6 20 6 4"/>
+              </svg>
+              Procesar y mover
+            </button>
           </div>
         </footer>
       </section>
 
-      <!-- ==================== TAB 2: COMPRIMIR CARPETAS ==================== -->
+      <!-- ==================== TAB 2: CONVERSOR (COMPRIMIR CARPETAS) ==================== -->
       <section id="tab-compress" class="tab-view">
         <div class="section-header">
           <div>
@@ -99,8 +143,8 @@
             </p>
           </div>
           <div class="actions-group">
-            <button id="btn-add-compress-folder" class="btn btn-primary">Añadir carpeta…</button>
-            <button id="btn-clear-compress" class="btn" disabled>Vaciar lista</button>
+            <button id="btn-add-compress-folder" class="btn btn-primary" type="button">Añadir carpeta…</button>
+            <button id="btn-clear-compress" class="btn" type="button" disabled>Vaciar lista</button>
           </div>
         </div>
 
@@ -155,8 +199,8 @@
         <footer class="bottom-bar">
           <span id="compress-status" class="muted">No hay carpetas seleccionadas.</span>
           <div class="bottom-actions">
-            <button id="btn-cancel-compress" class="btn btn-danger hidden">Cancelar</button>
-            <button id="btn-start-compress" class="btn btn-primary" disabled>Comprimir carpetas</button>
+            <button id="btn-cancel-compress" class="btn btn-danger hidden" type="button">Cancelar</button>
+            <button id="btn-start-compress" class="btn btn-primary" type="button" disabled>Comprimir carpetas</button>
           </div>
         </footer>
       </section>
@@ -180,7 +224,7 @@
                 <label for="set-dest">Carpeta destino por defecto</label>
                 <div class="inline-controls grow">
                   <input id="set-dest" type="text" class="input mono grow" />
-                  <button id="btn-set-dest" class="btn">Elegir…</button>
+                  <button id="btn-set-dest" class="btn" type="button">Elegir…</button>
                 </div>
               </div>
               <div class="form-row">
@@ -268,8 +312,8 @@
               <div class="task-controls">
                 <span id="task-status-badge" class="pill pill-neutral">Tarea no activada</span>
                 <div class="actions-group">
-                  <button id="btn-install-task" class="btn btn-primary">Activar detección automática</button>
-                  <button id="btn-remove-task" class="btn">Desactivar</button>
+                  <button id="btn-install-task" class="btn btn-primary" type="button">Activar detección automática</button>
+                  <button id="btn-remove-task" class="btn" type="button">Desactivar</button>
                 </div>
               </div>
             </div>
@@ -288,7 +332,7 @@
                 <label for="set-creds">Credenciales Drive API</label>
                 <div class="inline-controls grow">
                   <input id="set-creds" type="text" class="input mono grow" placeholder="credentials.json" />
-                  <button id="btn-browse-creds" class="btn">Elegir…</button>
+                  <button id="btn-browse-creds" class="btn" type="button">Elegir…</button>
                 </div>
               </div>
               <div class="form-row">
@@ -316,7 +360,7 @@
 
         <footer class="bottom-bar">
           <span class="muted">Guardado en %APPDATA%\RollSync\config.json</span>
-          <button id="btn-save-settings" class="btn btn-primary">Guardar ajustes</button>
+          <button id="btn-save-settings" class="btn btn-primary" type="button">Guardar ajustes</button>
         </footer>
       </section>
     </main>
@@ -334,14 +378,14 @@
       </p>
       <div class="inline-controls">
         <input id="share-folder" type="text" class="input mono grow" />
-        <button id="btn-share-browse" class="btn">Elegir…</button>
+        <button id="btn-share-browse" class="btn" type="button">Elegir…</button>
       </div>
-      <button id="btn-share-generate" class="btn btn-primary full-width">1. Hacer pública y obtener enlace</button>
+      <button id="btn-share-generate" class="btn btn-primary full-width" type="button">1. Hacer pública y obtener enlace</button>
       <input id="share-link" type="text" class="input mono" readonly placeholder="Aquí aparecerá el enlace público…" />
       <div class="share-actions">
-        <button id="btn-share-copy" class="btn" disabled>Copiar enlace</button>
-        <button id="btn-share-email" class="btn" disabled>Enviar por correo</button>
-        <button id="btn-share-wa" class="btn" disabled>Abrir en WhatsApp</button>
+        <button id="btn-share-copy" class="btn" type="button" disabled>Copiar enlace</button>
+        <button id="btn-share-email" class="btn" type="button" disabled>Enviar por correo</button>
+        <button id="btn-share-wa" class="btn" type="button" disabled>Abrir en WhatsApp</button>
       </div>
       <div id="share-status" class="muted"></div>
     </div>
@@ -353,8 +397,8 @@
       <h3 id="confirm-title">Confirmar</h3>
       <p id="confirm-body" class="confirm-text"></p>
       <div class="modal-footer">
-        <button id="confirm-cancel" class="btn">Cancelar</button>
-        <button id="confirm-ok" class="btn btn-primary">Continuar</button>
+        <button id="confirm-cancel" class="btn" type="button">Cancelar</button>
+        <button id="confirm-ok" class="btn btn-primary" type="button">Continuar</button>
       </div>
     </div>
   </div>

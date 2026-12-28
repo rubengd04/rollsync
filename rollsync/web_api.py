@@ -346,6 +346,12 @@ class RollSyncApi:
             return True
         return False
 
+    def open_source_folder(self) -> bool:
+        if self._source_root and self._source_root.exists() and os.name == "nt":
+            os.startfile(str(self._source_root))  # type: ignore[attr-defined]
+            return True
+        return False
+
     # ------------------------------------------------------------------
     # Miniaturas y edición de grupos
     # ------------------------------------------------------------------
