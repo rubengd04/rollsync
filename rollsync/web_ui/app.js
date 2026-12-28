@@ -464,51 +464,21 @@ function addUniqueCompressItems(newItems) {
   renderCompressList();
 }
 
-function renderCompressQueueCards() {
-  const container = $("compress-queue-cards");
-  container.innerHTML = "";
-  for (const item of state.compressQueue) {
-    const card = document.createElement("div");
-    card.className = "queue-card";
-
-    let statusText = "pendiente en cola";
-    let pillHtml = `<span class="pill pill-neutral">En cola</span>`;
-    if (item.status === "running") {
-      statusText = "en curso";
-      pillHtml = `<span class="pill pill-accent">Comprimiendo…</span>`;
-    } else if (item.status === "done") {
-      statusText = "completado";
-      pillHtml = `<span class="pill pill-ok">Completado</span>`;
-    }
-
-    card.innerHTML = `
-      <div class="queue-thumb"><span class="kind-icon ${item.kind}">${iconForKind(item.kind)}</span></div>
-      <div class="queue-info">
-        <div class="queue-title">${escapeHtml(item.title)}</div>
-        <div class="queue-sub">${escapeHtml(item.subtitle)} · ${statusText}</div>
-      </div>
-      ${pillHtml}
-    `;
-    container.appendChild(card);
-  }
-}
-
-function renderCompressLog() {
-  const box = $("compress-log");
-  const total = state.compressEntries.length;
-  const shown = state.compressLogExpanded ? state.compressEntries : state.compressEntries.slice(-4);
-  const label = $("compress-log-label");
-  if (state.compressLogExpanded) {
-    label.textContent = `Registro de compresión (${total} líneas)`;
+/* ==================== SHARED QUEUE, LOG & SUMMARY RENDERERS ==================== */
+function renderLogPanel({ boxEl, labelEl, chevronEl, entries, expanded, title }) {
+  const total = entries.length;
+  const shown = expanded ? entries : entries.slice(-4);
+  if (expanded) {
+    labelEl.textContent = `${title} (${total} ${total === 1 ? "línea" : "líneas"})`;
   } else {
-    label.textContent =
+    labelEl.textContent =
       total <= 4
-        ? `Registro de compresión (${total} ${total === 1 ? "línea" : "líneas"})`
-        : `Registro de compresión (4 últimas líneas de ${total})`;
+        ? `${title} (${total} ${total === 1 ? "línea" : "líneas"})`
+        : `${title} (4 últimas líneas de ${total})`;
   }
-  $("compress-log-chevron").classList.toggle("expanded", state.compressLogExpanded);
+  chevronEl.classList.toggle("expanded", expanded);
 
-  box.innerHTML = "";
+  boxEl.innerHTML = "";
   for (const entry of shown) {
     const row = document.createElement("div");
     row.className = `log-row ${entry.kind || "ok"}`;
@@ -516,9 +486,64 @@ function renderCompressLog() {
       <span class="log-left">${escapeHtml(entry.left)}</span>
       <span class="log-right">${escapeHtml(entry.right || "")}</span>
     `;
-    box.appendChild(row);
+    boxEl.appendChild(row);
   }
-  box.scrollTop = box.scrollHeight;
+  boxEl.scrollTop = boxEl.scrollHeight;
+}
+
+function renderStatusQueue(container, items, { activeLabel, thumbForItem, subtitleForItem }) {
+  container.innerHTML = "";
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "queue-card";
+
+    let statusText = "pendiente en cola";
+    let pillHtml = `<span class="pill pill-neutral">En cola</span>`;
+    if (item.status === "running") {
+      statusText = "en curso";
+      pillHtml = `<span class="pill pill-accent">${activeLabel}</span>`;
+    } else if (item.status === "done") {
+      statusText = "completado";
+      pillHtml = `<span class="pill pill-ok">Completado</span>`;
+    }
+
+    card.innerHTML = `
+      <div class="queue-thumb">${thumbForItem(item)}</div>
+      <div class="queue-info">
+        <div class="queue-title">${escapeHtml(item.title)}</div>
+        <div class="queue-sub">${escapeHtml(subtitleForItem(item))} · ${statusText}</div>
+      </div>
+      ${pillHtml}
+    `;
+    container.appendChild(card);
+  }
+}
+
+function renderSummaryStats(summary, { filesId, weightsId, savedId, cardId }) {
+  $(filesId).textContent = `${summary.processed_count} ${summary.processed_count === 1 ? "archivo" : "archivos"}`;
+  $(weightsId).textContent = `${summary.original_label} → ${summary.output_label}`;
+  const pctTxt = summary.saved_percent >= 0 ? `-${summary.saved_percent}%` : `+${Math.abs(summary.saved_percent)}%`;
+  $(savedId).textContent = `${summary.saved_label} · ${pctTxt}`;
+  $(cardId).classList.remove("hidden");
+}
+
+function renderCompressQueueCards() {
+  renderStatusQueue($("compress-queue-cards"), state.compressQueue, {
+    activeLabel: "Comprimiendo…",
+    thumbForItem: (item) => `<span class="kind-icon ${item.kind}">${iconForKind(item.kind)}</span>`,
+    subtitleForItem: (item) => item.subtitle,
+  });
+}
+
+function renderCompressLog() {
+  renderLogPanel({
+    boxEl: $("compress-log"),
+    labelEl: $("compress-log-label"),
+    chevronEl: $("compress-log-chevron"),
+    entries: state.compressEntries,
+    expanded: state.compressLogExpanded,
+    title: "Registro de compresión",
+  });
 }
 
 function showCompressProgressView(queue, totalFiles) {
@@ -620,62 +645,25 @@ function openShareModal(initialFolder = "") {
 
 /* ==================== TRANSFER VIEW (STITCH) ==================== */
 function renderTransferQueue() {
-  const container = $("transfer-queue");
-  container.innerHTML = "";
-  for (const item of state.transferQueue) {
-    const card = document.createElement("div");
-    card.className = "queue-card";
-    const thumbSrc = state.thumbCache[item.group_id];
-    const thumbHtml = thumbSrc ? `<img src="${thumbSrc}" alt="" />` : "—";
-
-    let statusText = "pendiente en cola";
-    let pillHtml = `<span class="pill pill-neutral">En cola</span>`;
-    if (item.status === "running") {
-      statusText = "en curso";
-      pillHtml = `<span class="pill pill-accent">Transfiriendo…</span>`;
-    } else if (item.status === "done") {
-      statusText = "completado";
-      pillHtml = `<span class="pill pill-ok">Completado</span>`;
-    }
-
-    card.innerHTML = `
-      <div class="queue-thumb">${thumbHtml}</div>
-      <div class="queue-info">
-        <div class="queue-title">${escapeHtml(item.title)}</div>
-        <div class="queue-sub">${item.total} archivos · ${statusText}</div>
-      </div>
-      ${pillHtml}
-    `;
-    container.appendChild(card);
-  }
+  renderStatusQueue($("transfer-queue"), state.transferQueue, {
+    activeLabel: "Transfiriendo…",
+    thumbForItem: (item) => {
+      const thumbSrc = state.thumbCache[item.group_id];
+      return thumbSrc ? `<img src="${thumbSrc}" alt="" />` : "—";
+    },
+    subtitleForItem: (item) => `${item.total} archivos`,
+  });
 }
 
 function renderTransferLog() {
-  const box = $("transfer-log");
-  const total = state.transferEntries.length;
-  const shown = state.logExpanded ? state.transferEntries : state.transferEntries.slice(-4);
-  const label = $("transfer-log-label");
-  if (state.logExpanded) {
-    label.textContent = `Registro de compresión y transferencia (${total} líneas)`;
-  } else {
-    label.textContent =
-      total <= 4
-        ? `Registro de compresión y transferencia (${total} ${total === 1 ? "línea" : "líneas"})`
-        : `Registro de compresión y transferencia (4 últimas líneas de ${total})`;
-  }
-  $("log-chevron").classList.toggle("expanded", state.logExpanded);
-
-  box.innerHTML = "";
-  for (const entry of shown) {
-    const row = document.createElement("div");
-    row.className = `log-row ${entry.kind || "ok"}`;
-    row.innerHTML = `
-      <span class="log-left">${escapeHtml(entry.left)}</span>
-      <span class="log-right">${escapeHtml(entry.right || "")}</span>
-    `;
-    box.appendChild(row);
-  }
-  box.scrollTop = box.scrollHeight;
+  renderLogPanel({
+    boxEl: $("transfer-log"),
+    labelEl: $("transfer-log-label"),
+    chevronEl: $("log-chevron"),
+    entries: state.transferEntries,
+    expanded: state.logExpanded,
+    title: "Registro de compresión y transferencia",
+  });
 }
 
 function showTransferView(queue, totalFiles) {
@@ -740,12 +728,12 @@ window.__rollsyncEvent = (type, payload) => {
         q.status = "done";
       });
       renderTransferQueue();
-
-      $("stat-files").textContent = `${s.processed_count} ${s.processed_count === 1 ? "archivo" : "archivos"}`;
-      $("stat-weights").textContent = `${s.original_label} → ${s.output_label}`;
-      const pctTxt = s.saved_percent >= 0 ? `-${s.saved_percent}%` : `+${Math.abs(s.saved_percent)}%`;
-      $("stat-saved").textContent = `${s.saved_label} · ${pctTxt}`;
-      $("transfer-summary-card").classList.remove("hidden");
+      renderSummaryStats(s, {
+        filesId: "stat-files",
+        weightsId: "stat-weights",
+        savedId: "stat-saved",
+        cardId: "transfer-summary-card",
+      });
     } else {
       $("transfer-file").textContent = "Transferencia cancelada";
       showToast("Transferencia cancelada (la SD no se ha vaciado)");
@@ -776,12 +764,12 @@ window.__rollsyncEvent = (type, payload) => {
       $("compress-file").textContent = "Compresión completada";
       state.compressQueue.forEach((q) => { q.status = "done"; });
       renderCompressQueueCards();
-
-      $("cmp-stat-files").textContent = `${s.processed_count} ${s.processed_count === 1 ? "archivo" : "archivos"}`;
-      $("cmp-stat-weights").textContent = `${s.original_label} → ${s.output_label}`;
-      const pctTxt = s.saved_percent >= 0 ? `-${s.saved_percent}%` : `+${Math.abs(s.saved_percent)}%`;
-      $("cmp-stat-saved").textContent = `${s.saved_label} · ${pctTxt}`;
-      $("compress-summary-card").classList.remove("hidden");
+      renderSummaryStats(s, {
+        filesId: "cmp-stat-files",
+        weightsId: "cmp-stat-weights",
+        savedId: "cmp-stat-saved",
+        cardId: "compress-summary-card",
+      });
     } else {
       $("compress-file").textContent = "Compresión cancelada";
       showToast("Compresión cancelada");
