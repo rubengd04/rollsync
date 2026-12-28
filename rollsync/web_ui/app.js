@@ -4,6 +4,10 @@ const state = {
   config: null,
   sd: null,
   scan: null,
+  thumbCache: {},
+  transferQueue: [],
+  transferEntries: [],
+  logExpanded: false,
   compressFolders: [],
   shareLink: "",
   shareMessage: "",
@@ -314,6 +318,7 @@ async function loadThumbnailsAsync(groupId, stackEl) {
       return;
     }
 
+    state.thumbCache[groupId] = thumbs[0].src;
     setCard(front, thumbs[0]);
     setCard(mid, thumbs[1] || null);
     setCard(back, thumbs[2] || null);
@@ -472,31 +477,138 @@ function openShareModal(initialFolder = "") {
   $("modal-share").classList.remove("hidden");
 }
 
+/* ==================== TRANSFER VIEW (STITCH) ==================== */
+function renderTransferQueue() {
+  const container = $("transfer-queue");
+  container.innerHTML = "";
+  for (const item of state.transferQueue) {
+    const card = document.createElement("div");
+    card.className = "queue-card";
+    const thumbSrc = state.thumbCache[item.group_id];
+    const thumbHtml = thumbSrc ? `<img src="${thumbSrc}" alt="" />` : "—";
+
+    let statusText = "pendiente en cola";
+    let pillHtml = `<span class="pill pill-neutral">En cola</span>`;
+    if (item.status === "running") {
+      statusText = "en curso";
+      pillHtml = `<span class="pill pill-accent">Transfiriendo…</span>`;
+    } else if (item.status === "done") {
+      statusText = "completado";
+      pillHtml = `<span class="pill pill-ok">Completado</span>`;
+    }
+
+    card.innerHTML = `
+      <div class="queue-thumb">${thumbHtml}</div>
+      <div class="queue-info">
+        <div class="queue-title">${escapeHtml(item.title)}</div>
+        <div class="queue-sub">${item.total} archivos · ${statusText}</div>
+      </div>
+      ${pillHtml}
+    `;
+    container.appendChild(card);
+  }
+}
+
+function renderTransferLog() {
+  const box = $("transfer-log");
+  const total = state.transferEntries.length;
+  const shown = state.logExpanded ? state.transferEntries : state.transferEntries.slice(-4);
+  const label = $("transfer-log-label");
+  if (state.logExpanded) {
+    label.textContent = `Registro de compresión y transferencia (${total} líneas)`;
+  } else {
+    label.textContent =
+      total <= 4
+        ? `Registro de compresión y transferencia (${total} ${total === 1 ? "línea" : "líneas"})`
+        : `Registro de compresión y transferencia (4 últimas líneas de ${total})`;
+  }
+  $("log-chevron").classList.toggle("expanded", state.logExpanded);
+
+  box.innerHTML = "";
+  for (const entry of shown) {
+    const row = document.createElement("div");
+    row.className = `log-row ${entry.kind || "ok"}`;
+    row.innerHTML = `
+      <span class="log-left">${escapeHtml(entry.left)}</span>
+      <span class="log-right">${escapeHtml(entry.right || "")}</span>
+    `;
+    box.appendChild(row);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function showTransferView(queue, totalFiles) {
+  state.transferQueue = queue.map((q, idx) => ({
+    ...q,
+    done: 0,
+    status: idx === 0 ? "running" : "pending",
+  }));
+  state.transferEntries = [];
+  state.logExpanded = false;
+
+  $("import-list-view").classList.add("hidden");
+  $("import-transfer-view").classList.remove("hidden");
+  $("transfer-dest-text").textContent = (state.config && state.config.destination_root) || "";
+  $("transfer-spinner").classList.remove("hidden");
+  $("transfer-file").textContent = "Iniciando…";
+  $("transfer-count").textContent = `0 / ${totalFiles}`;
+  $("transfer-bar").style.width = "0%";
+  $("btn-cancel-transfer").classList.remove("hidden");
+  $("btn-cancel-transfer").disabled = false;
+  $("transfer-summary-card").classList.add("hidden");
+  $("btn-transfer-back").classList.add("hidden");
+
+  renderTransferQueue();
+  renderTransferLog();
+}
+
+function hideTransferView() {
+  $("import-transfer-view").classList.add("hidden");
+  $("import-list-view").classList.remove("hidden");
+  renderScanState();
+}
+
 /* ==================== PYTHON STREAM EVENTS ==================== */
 window.__rollsyncEvent = (type, payload) => {
   if (type === "transfer:progress") {
     $("transfer-file").textContent = `Procesando: ${payload.filename}`;
     $("transfer-count").textContent = `${payload.idx} / ${payload.total}`;
     $("transfer-bar").style.width = `${payload.percent}%`;
-  } else if (type === "transfer:log") {
-    const log = $("transfer-log");
-    log.textContent += (log.textContent ? "\n" : "") + payload.message;
-    log.scrollTop = log.scrollHeight;
+  } else if (type === "transfer:entry") {
+    state.transferEntries.push(payload);
+    if (payload.group_id) {
+      const q = state.transferQueue.find((item) => item.group_id === payload.group_id);
+      if (q) {
+        q.done += 1;
+        q.status = q.done >= q.total ? "done" : "running";
+        renderTransferQueue();
+      }
+    }
+    renderTransferLog();
   } else if (type === "transfer:done") {
     const s = payload.summary;
-    $("btn-cancel-transfer").classList.add("hidden");
-    $("btn-rescan").disabled = false;
-    $("transfer-bar").style.width = s.cancelled ? $("transfer-bar").style.width : "100%";
-    $("transfer-file").textContent = s.cancelled
-      ? "Transferencia cancelada (la SD no se ha vaciado)."
-      : `Completado: ${s.processed_count} archivo(s) · Ahorrado ${s.saved_label} (${s.saved_percent}%)`;
     state.scan = payload.scan;
-    renderScanState();
-    showToast(
-      s.cancelled
-        ? "Transferencia cancelada"
-        : `Importación lista · Ahorrado ${s.saved_label} (${s.saved_percent}%)`
-    );
+    $("transfer-spinner").classList.add("hidden");
+    $("btn-cancel-transfer").classList.add("hidden");
+    $("btn-transfer-back").classList.remove("hidden");
+
+    if (!s.cancelled) {
+      $("transfer-bar").style.width = "100%";
+      $("transfer-file").textContent = "Transferencia completada";
+      state.transferQueue.forEach((q) => {
+        q.status = "done";
+      });
+      renderTransferQueue();
+
+      $("stat-files").textContent = `${s.processed_count} ${s.processed_count === 1 ? "archivo" : "archivos"}`;
+      $("stat-weights").textContent = `${s.original_label} → ${s.output_label}`;
+      const pctTxt = s.saved_percent >= 0 ? `-${s.saved_percent}%` : `+${Math.abs(s.saved_percent)}%`;
+      $("stat-saved").textContent = `${s.saved_label} · ${pctTxt}`;
+      $("transfer-summary-card").classList.remove("hidden");
+    } else {
+      $("transfer-file").textContent = "Transferencia cancelada";
+      showToast("Transferencia cancelada (la SD no se ha vaciado)");
+    }
   } else if (type === "compress:progress") {
     $("compress-file").textContent = `Comprimiendo: ${payload.filename}`;
     $("compress-count").textContent = `${payload.idx} / ${payload.total}`;
@@ -589,6 +701,12 @@ function bindEvents() {
   });
 
   $("btn-open-dest").addEventListener("click", () => api().open_destination_folder());
+  $("btn-transfer-open-dest").addEventListener("click", () => api().open_destination_folder());
+  $("btn-transfer-back").addEventListener("click", hideTransferView);
+  $("btn-toggle-log").addEventListener("click", () => {
+    state.logExpanded = !state.logExpanded;
+    renderTransferLog();
+  });
 
   $("btn-share-last").addEventListener("click", () => {
     if (state.scan && state.scan.last_created_folder) {
@@ -597,23 +715,16 @@ function bindEvents() {
   });
 
   $("btn-start-transfer").addEventListener("click", async () => {
-    $("transfer-progress").classList.remove("hidden");
-    $("transfer-log").textContent = "";
-    $("transfer-bar").style.width = "0%";
-    $("transfer-file").textContent = "Iniciando…";
-    $("btn-start-transfer").disabled = true;
-    $("btn-rescan").disabled = true;
-    $("btn-cancel-transfer").classList.remove("hidden");
     const res = await api().start_transfer();
     if (!res.ok) {
-      $("btn-cancel-transfer").classList.add("hidden");
-      $("btn-rescan").disabled = false;
-      updateSelectionActions();
       showToast(res.error || "No se pudo iniciar la transferencia");
+      return;
     }
+    showTransferView(res.queue || [], res.total_files || 0);
   });
 
   $("btn-cancel-transfer").addEventListener("click", () => {
+    $("btn-cancel-transfer").disabled = true;
     api().cancel_transfer();
     showToast("Cancelando…");
   });

@@ -419,8 +419,54 @@ class RollSyncApi:
         thm_files = self._scan_result.thm_files if (self._scan_result and clear_sd) else []
         settings = self.config.to_compression_settings()
 
+        # Enviar metadatos de la cola de carpetas antes de empezar
+        queue_items = [
+            {
+                "group_id": pf.group.group_id,
+                "title": f"{pf.group.year} · {pf.folder_name}",
+                "total": len(pf.group.files),
+                "done": 0,
+            }
+            for pf in plan
+        ]
+        total_planned_files = sum(len(pf.group.files) for pf in plan)
         self._transfer_cancel.clear()
         self._transfer_running = True
+
+        def _on_outcome(outcome, group_id: str) -> None:
+            if outcome.status == "ok":
+                delta = outcome.original_bytes - outcome.output_bytes
+                pct = (delta / outcome.original_bytes * 100.0) if outcome.original_bytes > 0 else 0.0
+                pct_txt = f"-{pct:.0f}%" if pct >= 0 else f"+{abs(pct):.0f}%"
+                self._emit(
+                    "transfer:entry",
+                    {
+                        "group_id": group_id,
+                        "kind": "ok",
+                        "left": f"OK: {outcome.source.name} → {pct_txt}",
+                        "right": f"{format_bytes(outcome.original_bytes)} → {format_bytes(outcome.output_bytes)}",
+                    },
+                )
+            elif outcome.status == "skipped":
+                self._emit(
+                    "transfer:entry",
+                    {
+                        "group_id": group_id,
+                        "kind": "skipped",
+                        "left": f"OMITIDO: {outcome.source.name} (ya en Drive)",
+                        "right": "",
+                    },
+                )
+            else:
+                self._emit(
+                    "transfer:entry",
+                    {
+                        "group_id": group_id,
+                        "kind": "error",
+                        "left": f"ERROR: {outcome.source.name} ({outcome.message})",
+                        "right": "",
+                    },
+                )
 
         def _worker() -> None:
             try:
@@ -436,12 +482,22 @@ class RollSyncApi:
                             "idx": idx,
                             "total": total,
                             "filename": name,
-                            "percent": round((((idx - 1) + frac) / max(1, total)) * 100, 1),
+                            "percent": round((idx / max(1, total)) * 100, 1) if frac >= 1.0 else round((((idx - 1) + frac) / max(1, total)) * 100, 1),
                         },
                     ),
-                    log_cb=lambda msg: self._emit("transfer:log", {"message": msg}),
+                    file_outcome_cb=_on_outcome,
                     cancel_check=self._transfer_cancel.is_set,
                 )
+                if summary.cleaned_thm_files > 0:
+                    self._emit(
+                        "transfer:entry",
+                        {
+                            "group_id": "",
+                            "kind": "cleanup",
+                            "left": f"LIMPIEZA: {summary.cleaned_thm_files} archivos auxiliares .THM eliminados",
+                            "right": "",
+                        },
+                    )
                 if summary.created_folders:
                     self._last_created_folder = str(summary.created_folders[-1])
                 if self._source_root and self._source_root.exists():
@@ -460,7 +516,7 @@ class RollSyncApi:
                 self._transfer_running = False
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"ok": True}
+        return {"ok": True, "queue": queue_items, "total_files": total_planned_files}
 
     def cancel_transfer(self) -> bool:
         self._transfer_cancel.set()

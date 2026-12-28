@@ -55,73 +55,142 @@
     <main class="main-content">
       <!-- ==================== TAB 1: IMPORTAR SD ==================== -->
       <section id="tab-import" class="tab-view active">
-        <!-- Barra compacta de destino -->
-        <div class="dest-strip">
-          <div class="dest-info">
-            <svg class="dest-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-            </svg>
-            <span id="dest-path-text" class="dest-path mono">G:\Mi unidad\Camarita</span>
-            <button id="btn-browse-dest" class="btn-link" type="button">Cambiar</button>
-          </div>
-
-          <button id="btn-rescan" class="btn btn-surface btn-sm" type="button">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
-              <path d="M21 3v5h-5"/>
-            </svg>
-            Reescanear
-          </button>
-        </div>
-
-        <!-- Resumen del escaneo + acciones de agrupación sobre la selección única -->
-        <div class="summary-bar">
-          <div id="scan-status" class="status-line">Buscando tarjeta SD…</div>
-          <div class="actions-group">
-            <button id="btn-split-selected" class="btn btn-sm hidden" type="button">
-              Desagrupar
-            </button>
-            <button id="btn-merge" class="btn btn-accent-soft btn-sm" type="button" disabled>
-              Agrupar seleccionados (0)
-            </button>
-          </div>
-        </div>
-
-        <!-- Lista de eventos agrupada en un contenedor limpio -->
-        <div class="events-scroll">
-          <div id="cards-list" class="events-box"></div>
-        </div>
-
-        <!-- Panel de progreso de transferencia -->
-        <div id="transfer-progress" class="panel progress-panel hidden">
-          <div class="progress-head">
-            <span id="transfer-file">Preparando…</span>
-            <span id="transfer-count" class="muted">0 / 0</span>
-          </div>
-          <div class="progress-track">
-            <div id="transfer-bar" class="progress-fill" style="width: 0%"></div>
-          </div>
-          <pre id="transfer-log" class="log-box"></pre>
-        </div>
-
-        <!-- Barra inferior fija -->
-        <footer class="bottom-bar">
-          <div class="bottom-left">
-            <span id="selection-summary" class="muted">Sin archivos seleccionados.</span>
-            <button id="btn-open-dest" class="btn-link" type="button">Abrir destino</button>
-          </div>
-          <div class="bottom-actions">
-            <button id="btn-share-last" class="btn btn-sm hidden" type="button">Compartir última…</button>
-            <button id="btn-clean-dups" class="btn btn-danger hidden" type="button">Limpiar SD (0)</button>
-            <button id="btn-cancel-transfer" class="btn btn-danger hidden" type="button">Cancelar</button>
-            <button id="btn-start-transfer" class="btn btn-primary" type="button" disabled>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-                <polygon points="6 4 20 12 6 20 6 4"/>
+        <!-- Vista A: Selección y organización -->
+        <div id="import-list-view" class="import-subview">
+          <!-- Barra compacta de destino -->
+          <div class="dest-strip">
+            <div class="dest-info">
+              <svg class="dest-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
               </svg>
-              Procesar y mover
+              <span id="dest-path-text" class="dest-path mono">G:\Mi unidad\Camarita</span>
+              <button id="btn-browse-dest" class="btn-link" type="button">Cambiar</button>
+            </div>
+
+            <button id="btn-rescan" class="btn btn-surface btn-sm" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+                <path d="M21 3v5h-5"/>
+              </svg>
+              Reescanear
             </button>
           </div>
-        </footer>
+
+          <!-- Resumen del escaneo + acciones de agrupación sobre la selección única -->
+          <div class="summary-bar">
+            <div id="scan-status" class="status-line">Buscando tarjeta SD…</div>
+            <div class="actions-group">
+              <button id="btn-split-selected" class="btn btn-sm hidden" type="button">
+                Desagrupar
+              </button>
+              <button id="btn-merge" class="btn btn-accent-soft btn-sm" type="button" disabled>
+                Agrupar seleccionados (0)
+              </button>
+            </div>
+          </div>
+
+          <!-- Lista de eventos agrupada en un contenedor limpio -->
+          <div class="events-scroll">
+            <div id="cards-list" class="events-box"></div>
+          </div>
+
+          <!-- Barra inferior fija -->
+          <footer class="bottom-bar">
+            <div class="bottom-left">
+              <span id="selection-summary" class="muted">Sin archivos seleccionados.</span>
+              <button id="btn-open-dest" class="btn-link" type="button">Abrir destino</button>
+            </div>
+            <div class="bottom-actions">
+              <button id="btn-share-last" class="btn btn-sm hidden" type="button">Compartir última…</button>
+              <button id="btn-clean-dups" class="btn btn-danger hidden" type="button">Limpiar SD (0)</button>
+              <button id="btn-start-transfer" class="btn btn-primary" type="button" disabled>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                  <polygon points="6 4 20 12 6 20 6 4"/>
+                </svg>
+                Procesar y mover
+              </button>
+            </div>
+          </footer>
+        </div>
+
+        <!-- Vista B: Transferencia en curso y resumen final -->
+        <div id="import-transfer-view" class="import-subview hidden">
+          <div class="dest-strip">
+            <div class="dest-info">
+              <span class="muted">Destino:</span>
+              <span id="transfer-dest-text" class="dest-path mono">G:\Mi unidad\Camarita</span>
+            </div>
+          </div>
+
+          <!-- Cola de carpetas en curso / pendientes -->
+          <div id="transfer-queue" class="queue-grid"></div>
+
+          <!-- Tarjeta de progreso y registro -->
+          <div class="panel transfer-card">
+            <div class="transfer-card-head">
+              <div class="transfer-status-left">
+                <span id="transfer-spinner" class="spinner" aria-hidden="true"></span>
+                <span id="transfer-file" class="transfer-title">Preparando…</span>
+              </div>
+              <div class="transfer-status-right">
+                <span id="transfer-count" class="transfer-counter mono">0 / 0</span>
+                <button id="btn-cancel-transfer" class="btn btn-danger btn-sm" type="button">Cancelar</button>
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div id="transfer-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+
+            <div class="log-card">
+              <button id="btn-toggle-log" class="log-header" type="button">
+                <span id="transfer-log-label">Registro de compresión y transferencia (4 últimas líneas)</span>
+                <svg id="log-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
+              <div id="transfer-log" class="log-rows"></div>
+            </div>
+          </div>
+
+          <!-- Tarjeta de resumen final (se muestra al terminar) -->
+          <div id="transfer-summary-card" class="panel summary-final hidden">
+            <div class="summary-final-head">
+              <span class="summary-check" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>
+                </svg>
+              </span>
+              <span class="summary-final-title">Resumen final</span>
+            </div>
+
+            <div class="stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Archivos procesados</span>
+                <span id="stat-files" class="stat-value">0 archivos</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Peso original → peso final</span>
+                <span id="stat-weights" class="stat-value">0 B → 0 B</span>
+              </div>
+              <div class="stat-box stat-highlight">
+                <span class="stat-label">Espacio ahorrado</span>
+                <span id="stat-saved" class="stat-value stat-green">0 B · 0%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="transfer-spacer"></div>
+
+          <footer class="bottom-bar">
+            <div class="bottom-left">
+              <button id="btn-transfer-open-dest" class="btn-link" type="button">Abrir destino</button>
+            </div>
+            <div class="bottom-actions">
+              <button id="btn-transfer-back" class="btn btn-primary hidden" type="button">Volver</button>
+            </div>
+          </footer>
+        </div>
       </section>
 
       <!-- ==================== TAB 2: CONVERSOR (COMPRIMIR CARPETAS) ==================== -->

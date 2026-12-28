@@ -58,6 +58,7 @@ def execute_transfer_plan(
     thm_files_to_clean: list[Path] | None = None,
     skip_existing: bool = True,
     file_progress_cb: Callable[[int, int, str, float], None] | None = None,
+    file_outcome_cb: Callable[[FileTransferOutcome, str], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     max_workers: int | None = None,
@@ -127,16 +128,17 @@ def execute_transfer_plan(
                 if skip_existing:
                     completed += 1
                     cur = completed
-                    summary.outcomes.append(
-                        FileTransferOutcome(
-                            source=mf.path,
-                            destination=dest_path,
-                            original_bytes=mf.size_bytes,
-                            output_bytes=0,
-                            status="skipped",
-                            message="Ya existe en destino",
-                        )
+                    outcome = FileTransferOutcome(
+                        source=mf.path,
+                        destination=dest_path,
+                        original_bytes=mf.size_bytes,
+                        output_bytes=0,
+                        status="skipped",
+                        message="Ya existe en destino",
                     )
+                    summary.outcomes.append(outcome)
+                    if file_outcome_cb:
+                        file_outcome_cb(outcome, pf.group.group_id)
                     if log_cb:
                         log_cb(f"Omitido (ya existe): {pf.folder_name}/{out_name}")
                     if file_progress_cb:
@@ -173,16 +175,17 @@ def execute_transfer_plan(
             with lock:
                 completed += 1
                 cur = completed
-                summary.outcomes.append(
-                    FileTransferOutcome(
-                        source=mf.path,
-                        destination=dest_path,
-                        original_bytes=orig_b,
-                        output_bytes=out_b,
-                        status="ok",
-                    )
+                outcome = FileTransferOutcome(
+                    source=mf.path,
+                    destination=dest_path,
+                    original_bytes=orig_b,
+                    output_bytes=out_b,
+                    status="ok",
                 )
+                summary.outcomes.append(outcome)
                 processed_sources.append(mf.path)
+                if file_outcome_cb:
+                    file_outcome_cb(outcome, pf.group.group_id)
                 if log_cb:
                     ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
                     log_cb(f"OK: {mf.name} -> {pf.folder_name}/{dest_path.name} ({ratio:+.0f}%)")
@@ -200,16 +203,17 @@ def execute_transfer_plan(
                 completed += 1
                 cur = completed
                 summary.errors.append(err_msg)
-                summary.outcomes.append(
-                    FileTransferOutcome(
-                        source=mf.path,
-                        destination=None,
-                        original_bytes=mf.size_bytes,
-                        output_bytes=0,
-                        status="error",
-                        message=str(exc),
-                    )
+                outcome = FileTransferOutcome(
+                    source=mf.path,
+                    destination=None,
+                    original_bytes=mf.size_bytes,
+                    output_bytes=0,
+                    status="error",
+                    message=str(exc),
                 )
+                summary.outcomes.append(outcome)
+                if file_outcome_cb:
+                    file_outcome_cb(outcome, pf.group.group_id)
                 if log_cb:
                     log_cb(err_msg)
                 if file_progress_cb:
@@ -319,6 +323,7 @@ def compress_folders_in_place(
     *,
     ffprobe_path: str = "",
     file_progress_cb: Callable[[int, int, str, float], None] | None = None,
+    file_outcome_cb: Callable[[FileTransferOutcome, str], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     max_workers: int | None = None,
@@ -432,16 +437,17 @@ def compress_folders_in_place(
                 completed += 1
                 cur = completed
                 summary.errors.append(err_msg)
-                summary.outcomes.append(
-                    FileTransferOutcome(
-                        source=mf.path,
-                        destination=None,
-                        original_bytes=mf.size_bytes,
-                        output_bytes=0,
-                        status="error",
-                        message=str(exc),
-                    )
+                outcome = FileTransferOutcome(
+                    source=mf.path,
+                    destination=None,
+                    original_bytes=mf.size_bytes,
+                    output_bytes=0,
+                    status="error",
+                    message=str(exc),
                 )
+                summary.outcomes.append(outcome)
+                if file_outcome_cb:
+                    file_outcome_cb(outcome, pf.group.group_id)
                 if log_cb:
                     log_cb(err_msg)
                 if file_progress_cb:
