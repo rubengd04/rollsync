@@ -44,10 +44,10 @@ def find_media_binary(name: str, custom_path: str = "") -> str | None:
 
 
 def default_worker_counts() -> tuple[int, int]:
-    """Devuelve (hilos_imagenes, hilos_videos) recomendados según la CPU."""
+    """Devuelve (hilos_imagenes, hilos_videos) equilibrados para no saturar la CPU."""
     cpus = os.cpu_count() or 4
-    image_workers = min(6, max(2, cpus // 2))
-    video_workers = 2 if cpus >= 4 else 1
+    image_workers = min(4, max(2, cpus // 3))
+    video_workers = 1
     return image_workers, video_workers
 
 

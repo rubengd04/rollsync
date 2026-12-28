@@ -107,11 +107,12 @@ def _dispatch_items(
 
 
 def _execution_params(max_workers: int | None) -> tuple[int, threading.Semaphore, int]:
-    """Calcula `(pool_size, video_semaphore, video_threads)` según los núcleos de CPU."""
+    """Calcula `(pool_size, video_semaphore, video_threads)` equilibrados para la CPU."""
     image_workers, video_workers = default_worker_counts()
     pool_size = max(1, max_workers if max_workers is not None else image_workers)
     video_sem = threading.Semaphore(max(1, video_workers))
-    video_threads = max(2, (os.cpu_count() or 4) // max(1, video_workers))
+    cpus = os.cpu_count() or 4
+    video_threads = max(2, min(4, cpus // 3))
     return pool_size, video_sem, video_threads
 
 
