@@ -51,6 +51,33 @@ def default_worker_counts() -> tuple[int, int]:
     return image_workers, video_workers
 
 
+def _find_mp4_box(f, start: int, end: int, target_type: bytes) -> tuple[int, int] | None:
+    """Busca una caja MP4 (soporta tamaño 32-bit, 64-bit y 0) y devuelve (payload_start, box_end)."""
+    pos = start
+    while pos + 8 <= end:
+        f.seek(pos)
+        header = f.read(8)
+        if len(header) < 8:
+            break
+        size, box_type = struct.unpack(">I4s", header)
+        header_len = 8
+        if size == 1:
+            ext = f.read(8)
+            if len(ext) < 8:
+                break
+            size = struct.unpack(">Q", ext)[0]
+            header_len = 16
+        elif size == 0:
+            size = end - pos
+
+        if size < header_len:
+            break
+        if box_type == target_type:
+            return pos + header_len, min(end, pos + size)
+        pos += size
+    return None
+
+
 def read_mp4_mvhd_info(path: Path) -> tuple[datetime | None, int]:
     """Lee creation_time y duration_us directamente del átomo `moov/mvhd` sin lanzar ffprobe.
 
@@ -63,87 +90,39 @@ def read_mp4_mvhd_info(path: Path) -> tuple[datetime | None, int]:
             return None, 0
 
         with path.open("rb") as f:
-            pos = 0
-            moov_end = 0
-            # Buscar caja top-level 'moov'
-            while pos + 8 <= file_size:
-                f.seek(pos)
-                header = f.read(8)
-                if len(header) < 8:
-                    break
-                size, box_type = struct.unpack(">I4s", header)
-                header_len = 8
-                if size == 1:
-                    ext = f.read(8)
-                    if len(ext) < 8:
-                        break
-                    size = struct.unpack(">Q", ext)[0]
-                    header_len = 16
-                elif size == 0:
-                    size = file_size - pos
-
-                if size < header_len:
-                    break
-
-                if box_type == b"moov":
-                    moov_end = min(file_size, pos + size)
-                    pos += header_len
-                    break
-                pos += size
-
-            if moov_end == 0:
+            moov = _find_mp4_box(f, 0, file_size, b"moov")
+            if moov is None:
+                return None, 0
+            mvhd = _find_mp4_box(f, moov[0], moov[1], b"mvhd")
+            if mvhd is None:
                 return None, 0
 
-            # Buscar sub-caja 'mvhd' dentro de 'moov'
-            while pos + 8 <= moov_end:
-                f.seek(pos)
-                header = f.read(8)
-                if len(header) < 8:
-                    break
-                size, box_type = struct.unpack(">I4s", header)
-                header_len = 8
-                if size == 1:
-                    ext = f.read(8)
-                    if len(ext) < 8:
-                        break
-                    size = struct.unpack(">Q", ext)[0]
-                    header_len = 16
-                elif size == 0:
-                    size = moov_end - pos
+            f.seek(mvhd[0])
+            payload = f.read(min(32, mvhd[1] - mvhd[0]))
+            if len(payload) < 20:
+                return None, 0
+            version = payload[0]
+            if version == 0:
+                creation_secs, _mod_secs, timescale, duration = struct.unpack(
+                    ">IIII", payload[4:20]
+                )
+            elif version == 1 and len(payload) >= 32:
+                creation_secs, _mod_secs, timescale, duration = struct.unpack(
+                    ">QQIQ", payload[4:32]
+                )
+            else:
+                return None, 0
 
-                if size < header_len:
-                    break
+            captured_at: datetime | None = None
+            if creation_secs > 0:
+                candidate = _MP4_EPOCH + timedelta(seconds=creation_secs)
+                if 1990 <= candidate.year <= 2100:
+                    captured_at = candidate
 
-                if box_type == b"mvhd":
-                    payload = f.read(min(32, size - header_len))
-                    if len(payload) < 20:
-                        return None, 0
-                    version = payload[0]
-                    if version == 0:
-                        creation_secs, _mod_secs, timescale, duration = struct.unpack(
-                            ">IIII", payload[4:20]
-                        )
-                    elif version == 1 and len(payload) >= 32:
-                        creation_secs, _mod_secs, timescale, duration = struct.unpack(
-                            ">QQIQ", payload[4:32]
-                        )
-                    else:
-                        return None, 0
-
-                    captured_at: datetime | None = None
-                    if creation_secs > 0:
-                        candidate = _MP4_EPOCH + timedelta(seconds=creation_secs)
-                        if 1990 <= candidate.year <= 2100:
-                            captured_at = candidate
-
-                    duration_us = int((duration / timescale) * 1_000_000) if timescale > 0 and duration > 0 else 0
-                    return captured_at, duration_us
-
-                pos += size
+            duration_us = int((duration / timescale) * 1_000_000) if timescale > 0 and duration > 0 else 0
+            return captured_at, duration_us
     except Exception:
         return None, 0
-
-    return None, 0
 
 
 def sanitize_folder_name(name: str) -> str:

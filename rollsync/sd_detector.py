@@ -10,13 +10,6 @@ from pathlib import Path
 from rollsync.models import DriveInfo
 
 DRIVE_REMOVABLE = 2
-DRIVE_FIXED = 3
-
-# Constantes WM_DEVICECHANGE usadas en la Ronda 4 (bandeja del sistema)
-WM_DEVICECHANGE = 0x0219
-DBT_DEVICEARRIVAL = 0x8000
-DBT_DEVICEREMOVECOMPLETE = 0x8004
-DBT_DEVTYP_VOLUME = 0x00000002
 
 
 def _get_drive_type(root: str) -> int:
@@ -134,12 +127,3 @@ def find_camera_sd(preferred_label: str = "SDCAMARA") -> DriveInfo | None:
             return d
 
     return None
-
-
-def drive_letters_from_unitmask(unitmask: int) -> list[str]:
-    """Convierte la máscara de bits DEV_BROADCAST_VOLUME.dbcv_unitmask a letras."""
-    letters: list[str] = []
-    for idx, ch in enumerate(string.ascii_uppercase):
-        if unitmask & (1 << idx):
-            letters.append(f"{ch}:\\")
-    return letters
