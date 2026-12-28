@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 from rollsync.media_processor import get_target_filename, process_image, process_video
 from rollsync.models import (
@@ -56,6 +57,97 @@ def _verify_output(path: Path) -> bool:
         return False
 
 
+def _process_single_media(
+    mf: MediaFile,
+    dest_path: Path,
+    settings: CompressionSettings,
+    video_sem: threading.Semaphore,
+    video_threads: int,
+    cancel_check: Callable[[], bool] | None,
+) -> tuple[int, int]:
+    """Procesa una foto o vídeo (limitando FFmpeg simultáneos) y verifica el resultado."""
+    if mf.media_type == MediaType.IMAGE:
+        orig_b, out_b = process_image(
+            mf.path, dest_path, settings, captured_at=mf.captured_at
+        )
+    else:
+        with video_sem:
+            if cancel_check and cancel_check():
+                raise InterruptedError("Procesamiento cancelado por el usuario.")
+            orig_b, out_b = process_video(
+                mf.path,
+                dest_path,
+                settings,
+                captured_at=mf.captured_at,
+                cancel_check=cancel_check,
+                video_threads=video_threads,
+            )
+
+    if not _verify_output(dest_path):
+        raise RuntimeError("El archivo de salida no pasó la verificación de tamaño.")
+    return orig_b, out_b
+
+
+def _dispatch_items(
+    items: list[Any],
+    worker: Callable[[Any], None],
+    summary: TransferSummary,
+    pool_size: int,
+) -> None:
+    if pool_size == 1 or len(items) == 1:
+        for item in items:
+            worker(item)
+            if summary.cancelled:
+                break
+        return
+    with ThreadPoolExecutor(max_workers=pool_size) as pool:
+        futures = [pool.submit(worker, item) for item in items]
+        for fut in as_completed(futures):
+            fut.result()
+
+
+def _execution_params(max_workers: int | None) -> tuple[int, threading.Semaphore, int]:
+    """Calcula `(pool_size, video_semaphore, video_threads)` según los núcleos de CPU."""
+    image_workers, video_workers = default_worker_counts()
+    pool_size = max(1, max_workers if max_workers is not None else image_workers)
+    video_sem = threading.Semaphore(max(1, video_workers))
+    video_threads = max(2, (os.cpu_count() or 4) // max(1, video_workers))
+    return pool_size, video_sem, video_threads
+
+
+def _record_error(
+    summary: TransferSummary,
+    lock: threading.Lock,
+    mf: MediaFile,
+    item_key: str,
+    exc: Exception,
+    completed_ref: list[int],
+    total_files: int,
+    file_outcome_cb: Callable[[FileTransferOutcome, str], None] | None,
+    file_progress_cb: Callable[[int, int, str, float], None] | None,
+    log_cb: Callable[[str], None] | None,
+) -> None:
+    err_msg = f"Error con {mf.name}: {exc}"
+    with lock:
+        completed_ref[0] += 1
+        summary.errors.append(err_msg)
+        outcome = FileTransferOutcome(
+            source=mf.path,
+            destination=None,
+            original_bytes=mf.size_bytes,
+            output_bytes=0,
+            status="error",
+            message=str(exc),
+        )
+        summary.outcomes.append(outcome)
+        if file_outcome_cb:
+            file_outcome_cb(outcome, item_key)
+        if log_cb:
+            log_cb(err_msg)
+        if file_progress_cb:
+            file_progress_cb(completed_ref[0], total_files, mf.name, 1.0)
+
+
 def execute_transfer_plan(
     plan: list[PlannedFolder],
     settings: CompressionSettings,
@@ -69,13 +161,7 @@ def execute_transfer_plan(
     cancel_check: Callable[[], bool] | None = None,
     max_workers: int | None = None,
 ) -> TransferSummary:
-    """Ejecuta el plan de transferencia en paralelo verificando antes de limpiar la SD.
-
-    - Fotos en paralelo (hasta `image_workers` hilos).
-    - Vídeos en paralelo controlado (hasta `video_workers` FFmpeg simultáneos).
-    - Solo borra archivos origen si la transferencia termina sin errores y sin cancelación.
-    - Nunca toca carpetas de sistema ni `AVF_INFO`.
-    """
+    """Ejecuta el plan de transferencia en paralelo verificando antes de limpiar la SD."""
     summary = TransferSummary()
     all_items = [(pf, mf) for pf in plan for mf in pf.group.files]
     total_files = len(all_items)
@@ -88,7 +174,6 @@ def execute_transfer_plan(
             log_cb("Transferencia cancelada por el usuario.")
         return summary
 
-    # Preparar directorios y caché de nombres existentes antes de lanzar hilos
     created_dirs_set: set[Path] = set()
     existing_stems_cache: dict[Path, set[str]] = {}
     for pf in plan:
@@ -104,18 +189,14 @@ def execute_transfer_plan(
             except OSError:
                 existing_stems_cache[pf.target_dir] = set()
 
-    image_workers, video_workers = default_worker_counts()
-    pool_size = max(1, max_workers if max_workers is not None else image_workers)
-    video_sem = threading.Semaphore(max(1, video_workers))
-    video_threads = max(2, (os.cpu_count() or 4) // max(1, video_workers))
-
+    pool_size, video_sem, video_threads = _execution_params(max_workers)
     lock = threading.Lock()
     reserved_paths: set[Path] = set()
     processed_sources: list[Path] = []
-    completed = 0
+    completed_ref = [0]
 
-    def _run_one(pf: PlannedFolder, mf: MediaFile) -> None:
-        nonlocal completed
+    def _run_one(item: tuple[PlannedFolder, MediaFile]) -> None:
+        pf, mf = item
         if cancel_check and cancel_check():
             with lock:
                 summary.cancelled = True
@@ -132,8 +213,7 @@ def execute_transfer_plan(
             )
             if already_in_dest:
                 if skip_existing:
-                    completed += 1
-                    cur = completed
+                    completed_ref[0] += 1
                     outcome = FileTransferOutcome(
                         source=mf.path,
                         destination=dest_path,
@@ -148,39 +228,18 @@ def execute_transfer_plan(
                     if log_cb:
                         log_cb(f"Omitido (ya existe): {pf.folder_name}/{out_name}")
                     if file_progress_cb:
-                        file_progress_cb(cur, total_files, mf.name, 1.0)
+                        file_progress_cb(completed_ref[0], total_files, mf.name, 1.0)
                     return
                 dest_path = resolve_collision_path(pf.target_dir, out_name, reserved=reserved_paths)
             reserved_paths.add(dest_path)
             stems.add(dest_path.stem.casefold())
 
         try:
-            if mf.media_type == MediaType.IMAGE:
-                orig_b, out_b = process_image(
-                    mf.path,
-                    dest_path,
-                    settings,
-                    captured_at=mf.captured_at,
-                )
-            else:
-                with video_sem:
-                    if cancel_check and cancel_check():
-                        raise InterruptedError("Procesamiento cancelado por el usuario.")
-                    orig_b, out_b = process_video(
-                        mf.path,
-                        dest_path,
-                        settings,
-                        captured_at=mf.captured_at,
-                        cancel_check=cancel_check,
-                        video_threads=video_threads,
-                    )
-
-            if not _verify_output(dest_path):
-                raise RuntimeError("El archivo de salida no pasó la verificación de tamaño.")
-
+            orig_b, out_b = _process_single_media(
+                mf, dest_path, settings, video_sem, video_threads, cancel_check
+            )
             with lock:
-                completed += 1
-                cur = completed
+                completed_ref[0] += 1
                 outcome = FileTransferOutcome(
                     source=mf.path,
                     destination=dest_path,
@@ -196,47 +255,20 @@ def execute_transfer_plan(
                     ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
                     log_cb(f"OK: {mf.name} -> {pf.folder_name}/{dest_path.name} ({ratio:+.0f}%)")
                 if file_progress_cb:
-                    file_progress_cb(cur, total_files, mf.name, 1.0)
-
+                    file_progress_cb(completed_ref[0], total_files, mf.name, 1.0)
         except InterruptedError:
             with lock:
                 summary.cancelled = True
                 if log_cb:
                     log_cb(f"Cancelado durante {mf.name}")
         except Exception as exc:
-            err_msg = f"Error con {mf.name}: {exc}"
-            with lock:
-                completed += 1
-                cur = completed
-                summary.errors.append(err_msg)
-                outcome = FileTransferOutcome(
-                    source=mf.path,
-                    destination=None,
-                    original_bytes=mf.size_bytes,
-                    output_bytes=0,
-                    status="error",
-                    message=str(exc),
-                )
-                summary.outcomes.append(outcome)
-                if file_outcome_cb:
-                    file_outcome_cb(outcome, pf.group.group_id)
-                if log_cb:
-                    log_cb(err_msg)
-                if file_progress_cb:
-                    file_progress_cb(cur, total_files, mf.name, 1.0)
+            _record_error(
+                summary, lock, mf, pf.group.group_id, exc,
+                completed_ref, total_files, file_outcome_cb, file_progress_cb, log_cb,
+            )
 
-    if pool_size == 1 or total_files == 1:
-        for pf, mf in all_items:
-            _run_one(pf, mf)
-            if summary.cancelled:
-                break
-    else:
-        with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            futures = [pool.submit(_run_one, pf, mf) for pf, mf in all_items]
-            for fut in as_completed(futures):
-                fut.result()
+    _dispatch_items(all_items, _run_one, summary, pool_size)
 
-    # Vaciado seguro: solo si no hubo cancelación ni errores
     if clear_source and not summary.cancelled and summary.error_count == 0:
         for src in processed_sources:
             try:
@@ -323,27 +355,18 @@ def delete_backed_up_from_source(
     return result
 
 
-def compress_folders_in_place(
-    folders: list[Path],
-    settings: CompressionSettings,
-    *,
-    ffprobe_path: str = "",
-    file_progress_cb: Callable[[int, int, str, float], None] | None = None,
-    file_outcome_cb: Callable[[FileTransferOutcome, str], None] | None = None,
-    log_cb: Callable[[str], None] | None = None,
-    cancel_check: Callable[[], bool] | None = None,
-    max_workers: int | None = None,
-) -> TransferSummary:
-    """Comprime y convierte en paralelo archivos sueltos y/o carpetas dentro de su misma ubicación."""
-    summary = TransferSummary()
+def _collect_in_place_items(
+    targets: list[Path],
+    ffprobe_path: str,
+    errors: list[str],
+) -> list[tuple[MediaFile, str]]:
     all_items: list[tuple[MediaFile, str]] = []
     seen_paths: set[Path] = set()
 
-    for target in folders:
+    for target in targets:
         if target.is_dir():
             scan = scan_media_source(target, ffprobe_path=ffprobe_path, recursive=True)
-            for err in scan.errors:
-                summary.errors.append(err)
+            errors.extend(scan.errors)
             for mf in scan.media_files:
                 resolved = mf.path.resolve()
                 if resolved not in seen_paths:
@@ -361,21 +384,42 @@ def compress_folders_in_place(
                 media_type = MediaType.VIDEO
                 captured_at, src = extract_video_capture_date(target, ffprobe_path=ffprobe_path)
             else:
-                summary.errors.append(f"Formato no compatible: {target.name}")
+                errors.append(f"Formato no compatible: {target.name}")
                 continue
             seen_paths.add(resolved)
-            mf = MediaFile(
-                path=target,
-                media_type=media_type,
-                size_bytes=target.stat().st_size,
-                captured_at=captured_at,
-                extension=ext,
-                date_source=src,
+            all_items.append(
+                (
+                    MediaFile(
+                        path=target,
+                        media_type=media_type,
+                        size_bytes=target.stat().st_size,
+                        captured_at=captured_at,
+                        extension=ext,
+                        date_source=src,
+                    ),
+                    str(target),
+                )
             )
-            all_items.append((mf, str(target)))
         else:
-            summary.errors.append(f"Ruta no encontrada: {target}")
+            errors.append(f"Ruta no encontrada: {target}")
 
+    return all_items
+
+
+def compress_folders_in_place(
+    folders: list[Path],
+    settings: CompressionSettings,
+    *,
+    ffprobe_path: str = "",
+    file_progress_cb: Callable[[int, int, str, float], None] | None = None,
+    file_outcome_cb: Callable[[FileTransferOutcome, str], None] | None = None,
+    log_cb: Callable[[str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    max_workers: int | None = None,
+) -> TransferSummary:
+    """Comprime y convierte en paralelo archivos sueltos y/o carpetas dentro de su misma ubicación."""
+    summary = TransferSummary()
+    all_items = _collect_in_place_items(folders, ffprobe_path, summary.errors)
     total_files = len(all_items)
     if total_files == 0:
         if log_cb:
@@ -386,16 +430,12 @@ def compress_folders_in_place(
         summary.cancelled = True
         return summary
 
-    image_workers, video_workers = default_worker_counts()
-    pool_size = max(1, max_workers if max_workers is not None else image_workers)
-    video_sem = threading.Semaphore(max(1, video_workers))
-    video_threads = max(2, (os.cpu_count() or 4) // max(1, video_workers))
-
+    pool_size, video_sem, video_threads = _execution_params(max_workers)
     lock = threading.Lock()
-    completed = 0
+    completed_ref = [0]
 
-    def _compress_one(mf: MediaFile, item_key: str) -> None:
-        nonlocal completed
+    def _compress_one(item: tuple[MediaFile, str]) -> None:
+        mf, item_key = item
         if cancel_check and cancel_check():
             with lock:
                 summary.cancelled = True
@@ -408,29 +448,9 @@ def compress_folders_in_place(
         )
 
         try:
-            if mf.media_type == MediaType.IMAGE:
-                orig_b, out_b = process_image(
-                    mf.path,
-                    dest_path,
-                    settings,
-                    captured_at=mf.captured_at,
-                )
-            else:
-                with video_sem:
-                    if cancel_check and cancel_check():
-                        raise InterruptedError("Procesamiento cancelado por el usuario.")
-                    orig_b, out_b = process_video(
-                        mf.path,
-                        dest_path,
-                        settings,
-                        captured_at=mf.captured_at,
-                        cancel_check=cancel_check,
-                        video_threads=video_threads,
-                    )
-
-            if not _verify_output(dest_path):
-                raise RuntimeError("El archivo comprimido no pasó la verificación de tamaño.")
-
+            orig_b, out_b = _process_single_media(
+                mf, dest_path, settings, video_sem, video_threads, cancel_check
+            )
             if not same_target and mf.path.exists():
                 try:
                     mf.path.unlink()
@@ -439,8 +459,7 @@ def compress_folders_in_place(
                         summary.errors.append(f"No se pudo eliminar original {mf.path.name}: {exc}")
 
             with lock:
-                completed += 1
-                cur = completed
+                completed_ref[0] += 1
                 outcome = FileTransferOutcome(
                     source=mf.path,
                     destination=dest_path,
@@ -455,44 +474,17 @@ def compress_folders_in_place(
                     ratio = ((orig_b - out_b) / orig_b * 100.0) if orig_b > 0 else 0.0
                     log_cb(f"OK: {mf.path.parent.name}\\{dest_path.name} ({ratio:+.0f}%)")
                 if file_progress_cb:
-                    file_progress_cb(cur, total_files, mf.name, 1.0)
-
+                    file_progress_cb(completed_ref[0], total_files, mf.name, 1.0)
         except InterruptedError:
             with lock:
                 summary.cancelled = True
                 if log_cb:
                     log_cb(f"Cancelado durante {mf.name}")
         except Exception as exc:
-            err_msg = f"Error con {mf.name}: {exc}"
-            with lock:
-                completed += 1
-                cur = completed
-                summary.errors.append(err_msg)
-                outcome = FileTransferOutcome(
-                    source=mf.path,
-                    destination=None,
-                    original_bytes=mf.size_bytes,
-                    output_bytes=0,
-                    status="error",
-                    message=str(exc),
-                )
-                summary.outcomes.append(outcome)
-                if file_outcome_cb:
-                    file_outcome_cb(outcome, item_key)
-                if log_cb:
-                    log_cb(err_msg)
-                if file_progress_cb:
-                    file_progress_cb(cur, total_files, mf.name, 1.0)
+            _record_error(
+                summary, lock, mf, item_key, exc,
+                completed_ref, total_files, file_outcome_cb, file_progress_cb, log_cb,
+            )
 
-    if pool_size == 1 or total_files == 1:
-        for mf, item_key in all_items:
-            _compress_one(mf, item_key)
-            if summary.cancelled:
-                break
-    else:
-        with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            futures = [pool.submit(_compress_one, mf, item_key) for mf, item_key in all_items]
-            for fut in as_completed(futures):
-                fut.result()
-
+    _dispatch_items(all_items, _compress_one, summary, pool_size)
     return summary
